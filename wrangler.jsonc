@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "secret-santa",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-21",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  // Optional customization vars (all have generic defaults when omitted):
+  // "vars": {
+  //   "APP_TITLE": "Secret Santa",
+  //   "APP_TITLE_ES": "Intercambio Navideño",
+  //   "ORGANIZER_NAME": "Alex",
+  //   "PUBLIC_ORIGIN": "https://secret-santa.example.com"
+  // },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "secret-santa-db",
+      // Replace with your D1 database ID from `npx wrangler d1 create secret-santa-db`
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

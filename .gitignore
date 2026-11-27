@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+*.secret
+*.pem
+.DS_Store
+dist/
