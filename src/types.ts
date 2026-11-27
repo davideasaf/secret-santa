@@ -130,6 +130,7 @@ export interface WishlistItemOwnerView {
   title: string;
   url: string;
   notes: string;
+  is_top_pick: boolean;
   sort_order: number;
   updated_at: string;
 }
@@ -141,6 +142,7 @@ export interface WishlistItemShopperView {
   title: string;
   url: string;
   notes: string;
+  is_top_pick: boolean;
   sort_order: number;
   claim_state: WishlistClaimState;
 }

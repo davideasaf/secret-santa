@@ -1740,4 +1740,129 @@ describe('12. Shared wishlists, anonymous spoiler-free claiming, private quality
     });
     expect(blockedReplace.status).toBe(409);
   });
+
+  it('stars Really want items, floats them to the top for owner and shoppers, and preserves hidden claims', async () => {
+    const { app, members } = await setupWithFakeMembers(['Fake Alice', 'Fake Bob', 'Fake Carol']);
+
+    await app.adminApi(`/api/admin/members/${members[2].id}/preferences`, {
+      method: 'PATCH',
+      body: JSON.stringify({ preferred_lang: 'es' }),
+    });
+
+    const aliceCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[0].id)).token),
+      '__Host-santa_session'
+    )!;
+    const bobCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[1].id)).token),
+      '__Host-santa_session'
+    )!;
+    const carolCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[2].id)).token),
+      '__Host-santa_session'
+    )!;
+
+    // Alice adds three items: first two regular, third created already starred
+    const add = async (payload: { title: string; notes?: string; is_top_pick?: boolean }) => {
+      const res = await app.fetch('/me/wishlist/items', {
+        method: 'POST',
+        headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { item: { id: string; title: string; is_top_pick: boolean } }).item;
+    };
+
+    const itemRegularA = await add({ title: 'Regular Socks', notes: 'Size M' });
+    const itemRegularB = await add({ title: 'Board Game Ticket to Ride' });
+    const itemStarredC = await add({ title: 'Espresso Tamper', is_top_pick: true });
+
+    expect(itemRegularA.is_top_pick).toBe(false);
+    expect(itemStarredC.is_top_pick).toBe(true);
+
+    // Bob claims itemRegularB BEFORE Alice stars it
+    const claimRes = await app.fetch(`/api/wishlists/items/${itemRegularB.id}/claim`, {
+      method: 'POST',
+      headers: { Cookie: bobCookie, Accept: 'application/json' },
+    });
+    expect(claimRes.status).toBe(200);
+
+    // Alice taps the one-tap star toggle on itemRegularB -> becomes top pick AND preserves Bob's hidden claim
+    const toggleRes = await app.fetch(`/me/wishlist/items/${itemRegularB.id}/top-pick`, {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, Accept: 'application/json' },
+    });
+    expect(toggleRes.status).toBe(200);
+    const toggleText = await toggleRes.text();
+    expect(toggleText).not.toContain('claimed');
+    const toggled = JSON.parse(toggleText) as { ok: boolean; item: { id: string; is_top_pick: boolean } };
+    expect(toggled.ok).toBe(true);
+    expect(toggled.item.is_top_pick).toBe(true);
+
+    // Owner /me floats starred items (itemRegularB, itemStarredC) above unstarred (itemRegularA)
+    const aliceMe = await (await app.fetch('/me', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceMe).toContain('aria-pressed="true"');
+    expect(aliceMe).not.toContain('Already claimed');
+    expect(aliceMe).not.toContain('You got this');
+    expect(aliceMe.indexOf('Board Game Ticket to Ride')).toBeLessThan(aliceMe.indexOf('Regular Socks'));
+    expect(aliceMe.indexOf('Espresso Tamper')).toBeLessThan(aliceMe.indexOf('Regular Socks'));
+
+    // Shopper (Bob, EN) sees starred items first with "★ Really want" badge AND his claim still intact
+    const bobView = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: bobCookie } })
+    ).text();
+    expect(bobView).toContain('★ Really want');
+    expect(bobView).toContain('You got this');
+    expect(bobView.indexOf('Board Game Ticket to Ride')).toBeLessThan(bobView.indexOf('Regular Socks'));
+    expect(bobView.indexOf('Espresso Tamper')).toBeLessThan(bobView.indexOf('Regular Socks'));
+
+    // Spanish shopper (Carol, ES) sees "★ Lo quiero mucho" badge and "Ya apartado" (never Bob's name)
+    const carolView = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: carolCookie } })
+    ).text();
+    expect(carolView).toContain('★ Lo quiero mucho');
+    expect(carolView).toContain('Ya apartado');
+    expect(carolView.indexOf('Board Game Ticket to Ride')).toBeLessThan(carolView.indexOf('Regular Socks'));
+
+    // Pin Bob -> Alice and draw; /api/me/match returns starred items first with is_top_pick=true
+    await app.adminApi('/api/admin/pins', {
+      method: 'POST',
+      body: JSON.stringify({ giver_id: members[1].id, recipient_id: members[0].id }),
+    });
+    await app.adminApi('/api/admin/draw', { method: 'POST', body: '{}' });
+
+    const matchJson = (await (
+      await app.fetch('/api/me/match', { headers: { Cookie: bobCookie } })
+    ).json()) as {
+      recipient?: { items: Array<{ id: string; title: string; is_top_pick: boolean; claim_state: string }> };
+    };
+    const matchItems = matchJson.recipient?.items ?? [];
+    expect(matchItems.map((i) => i.title)).toEqual([
+      'Board Game Ticket to Ride',
+      'Espresso Tamper',
+      'Regular Socks',
+    ]);
+    expect(matchItems[0].is_top_pick).toBe(true);
+    expect(matchItems[0].claim_state).toBe('claimed_by_me');
+    expect(matchItems[2].is_top_pick).toBe(false);
+
+    // Unstarring via PATCH returns itemRegularB below starred items while still preserving claim
+    const unstarRes = await app.fetch(`/me/wishlist/items/${itemRegularB.id}`, {
+      method: 'PATCH',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ is_top_pick: false }),
+    });
+    expect(unstarRes.status).toBe(200);
+    const matchAfterUnstar = (await (
+      await app.fetch('/api/me/match', { headers: { Cookie: bobCookie } })
+    ).json()) as {
+      recipient?: { items: Array<{ id: string; title: string; is_top_pick: boolean; claim_state: string }> };
+    };
+    expect(matchAfterUnstar.recipient?.items.map((i) => i.title)).toEqual([
+      'Espresso Tamper',
+      'Regular Socks',
+      'Board Game Ticket to Ride',
+    ]);
+    expect(matchAfterUnstar.recipient?.items[2].claim_state).toBe('claimed_by_me');
+  });
 });

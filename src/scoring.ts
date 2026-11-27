@@ -7,6 +7,7 @@ export interface ScoreInputItem {
   title: string;
   url?: string;
   notes?: string;
+  is_top_pick?: boolean;
 }
 
 export async function computeWishlistScoreHash(opts: {
@@ -21,6 +22,7 @@ export async function computeWishlistScoreHash(opts: {
       title: i.title.trim(),
       url: (i.url ?? '').trim(),
       notes: (i.notes ?? '').trim(),
+      is_top_pick: Boolean(i.is_top_pick),
     })),
     notesText: opts.notesText.trim(),
     budgetText: opts.budgetText.trim(),
@@ -326,7 +328,7 @@ export async function scoreWishlistWithTerra(
     opts.items.length > 0
       ? opts.items
           .map((item, idx) => {
-            let line = `${idx + 1}. ${item.title}`;
+            let line = `${idx + 1}. ${item.is_top_pick ? '[REALLY WANTS] ' : ''}${item.title}`;
             if (item.url) line += ` [link: ${item.url}]`;
             if (item.notes) line += ` (note: ${item.notes})`;
             return line;

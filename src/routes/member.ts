@@ -78,6 +78,10 @@ function sanitizeLocalRedirect(raw: string | null | undefined, fallback: string)
   return val;
 }
 
+function parseBoolFlag(v: unknown): boolean {
+  return v === true || v === 'true' || v === '1' || v === 'on';
+}
+
 /** Longest single interview answer we store or send on. */
 const INTERVIEW_MESSAGE_MAX = 1000;
 
@@ -443,21 +447,25 @@ export async function handleMemberRoutes(
     let title = '';
     let itemUrl = '';
     let notes = '';
+    let isTopPick = false;
     const contentType = request.headers.get('Content-Type') ?? '';
     if (contentType.includes('application/json')) {
       const body = (await request.json().catch(() => ({}))) as {
         title?: unknown;
         url?: unknown;
         notes?: unknown;
+        is_top_pick?: unknown;
       };
       title = typeof body.title === 'string' ? body.title : '';
       itemUrl = typeof body.url === 'string' ? body.url : '';
       notes = typeof body.notes === 'string' ? body.notes : '';
+      isTopPick = parseBoolFlag(body.is_top_pick);
     } else {
       const form = await request.formData();
       title = String(form.get('title') ?? '');
       itemUrl = String(form.get('url') ?? '');
       notes = String(form.get('notes') ?? '');
+      isTopPick = parseBoolFlag(form.get('is_top_pick'));
     }
 
     if (!title.trim()) {
@@ -471,6 +479,7 @@ export async function handleMemberRoutes(
         title,
         url: itemUrl,
         notes,
+        is_top_pick: isTopPick,
       });
       if (wantsJson) {
         return jsonResponse({ ok: true, item, score_stale: true }, 201);
@@ -480,6 +489,46 @@ export async function handleMemberRoutes(
       const msg = err instanceof Error ? err.message : 'Could not add item.';
       return wantsJson ? jsonResponse({ error: msg }, 400) : redirectResponse('/me', 303);
     }
+  }
+
+  const topPickPostMatch = /^\/me\/wishlist\/items\/([^/]+)\/top-pick$/.exec(pathname);
+  if (topPickPostMatch && method === 'POST') {
+    const itemId = decodeURIComponent(topPickPostMatch[1]);
+    const session = await getMemberSession(request, env);
+    const wantsJson = (request.headers.get('Accept') ?? '').includes('application/json');
+    if (!session) {
+      return wantsJson ? jsonResponse({ error: 'Not signed in' }, 401) : redirectResponse('/', 303);
+    }
+    if (!verifySameOrigin(request)) {
+      return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
+    }
+
+    let explicitValue: boolean | undefined;
+    const contentType = request.headers.get('Content-Type') ?? '';
+    if (contentType.includes('application/json')) {
+      const body = (await request.json().catch(() => ({}))) as { is_top_pick?: unknown };
+      if (typeof body.is_top_pick === 'boolean') {
+        explicitValue = body.is_top_pick;
+      }
+    }
+
+    const currentItems = await listOwnerWishlistItems(env, session.member_id);
+    const existing = currentItems.find((it) => it.id === itemId);
+    if (!existing) {
+      return wantsJson ? jsonResponse({ error: 'Item not found.' }, 404) : redirectResponse('/me', 303);
+    }
+
+    const nextTopPick = explicitValue !== undefined ? explicitValue : !existing.is_top_pick;
+    const updated = await updateWishlistItem(env, session.member_id, itemId, {
+      is_top_pick: nextTopPick,
+    });
+    if (!updated) {
+      return wantsJson ? jsonResponse({ error: 'Item not found.' }, 404) : redirectResponse('/me', 303);
+    }
+    if (wantsJson) {
+      return jsonResponse({ ok: true, item: updated, score_stale: true });
+    }
+    return redirectResponse('/me?msg=saved', 303);
   }
 
   const editItemApiMatch = /^\/me\/wishlist\/items\/([^/]+)$/.exec(pathname);
@@ -502,27 +551,34 @@ export async function handleMemberRoutes(
     let title: string | undefined;
     let itemUrl: string | undefined;
     let notes: string | undefined;
+    let isTopPick: boolean | undefined;
     const contentType = request.headers.get('Content-Type') ?? '';
     if (contentType.includes('application/json')) {
       const body = (await request.json().catch(() => ({}))) as {
         title?: unknown;
         url?: unknown;
         notes?: unknown;
+        is_top_pick?: unknown;
       };
       if (typeof body.title === 'string') title = body.title;
       if (typeof body.url === 'string') itemUrl = body.url;
       if (typeof body.notes === 'string') notes = body.notes;
+      if (typeof body.is_top_pick === 'boolean') isTopPick = body.is_top_pick;
     } else {
       const form = await request.formData();
       if (form.has('title')) title = String(form.get('title') ?? '');
       if (form.has('url')) itemUrl = String(form.get('url') ?? '');
       if (form.has('notes')) notes = String(form.get('notes') ?? '');
+      if (form.has('is_top_pick_present') || form.has('is_top_pick')) {
+        isTopPick = parseBoolFlag(form.get('is_top_pick'));
+      }
     }
 
     const updated = await updateWishlistItem(env, session.member_id, itemId, {
       title,
       url: itemUrl,
       notes,
+      is_top_pick: isTopPick,
     });
     if (!updated) {
       return wantsJson ? jsonResponse({ error: 'Item not found.' }, 404) : redirectResponse('/me', 303);
@@ -1016,7 +1072,15 @@ export async function handleMemberRoutes(
     const structuredItems = Array.isArray(body.items)
       ? body.items
           .filter(
-            (entry): entry is { id?: string; title: string; url?: string; notes?: string } =>
+            (
+              entry
+            ): entry is {
+              id?: string;
+              title: string;
+              url?: string;
+              notes?: string;
+              is_top_pick?: unknown;
+            } =>
               Boolean(entry) &&
               typeof (entry as { title?: unknown }).title === 'string' &&
               (entry as { title: string }).title.trim().length > 0
@@ -1026,6 +1090,7 @@ export async function handleMemberRoutes(
             title: entry.title,
             url: typeof entry.url === 'string' ? entry.url : '',
             notes: typeof entry.notes === 'string' ? entry.notes : '',
+            is_top_pick: parseBoolFlag(entry.is_top_pick),
           }))
       : parseLegacyWishlistLines(wishlist_text);
 

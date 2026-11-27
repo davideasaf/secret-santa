@@ -862,8 +862,11 @@ export async function refundVoiceSessionQuota(
 // ---- Structured Wishlist Items, Spoiler-Free Claiming, and Private Quality Scores ----
 
 export const MAX_WISHLIST_ITEMS = 50;
+const READY_WISHLIST_DBS = new WeakSet<D1Database>();
 
 export async function ensureWishlistTables(env: Env): Promise<void> {
+  if (READY_WISHLIST_DBS.has(env.DB)) return;
+
   await env.DB.batch([
     env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS wishlist_items (
@@ -872,6 +875,7 @@ export async function ensureWishlistTables(env: Env): Promise<void> {
         title TEXT NOT NULL,
         url TEXT NOT NULL DEFAULT '',
         notes TEXT NOT NULL DEFAULT '',
+        is_top_pick INTEGER NOT NULL DEFAULT 0,
         sort_order INTEGER NOT NULL DEFAULT 0,
         claimed_by_member_id TEXT REFERENCES members(id) ON DELETE SET NULL,
         claimed_at TEXT,
@@ -905,6 +909,21 @@ export async function ensureWishlistTables(env: Env): Promise<void> {
       )`
     ),
   ]);
+
+  // Upgrade existing live D1 databases that created wishlist_items before 0006
+  const colsRes = await env.DB.prepare(`PRAGMA table_info(wishlist_items)`).all<{ name: string }>();
+  const hasTopPick = (colsRes.results ?? []).some((c) => c.name === 'is_top_pick');
+  if (!hasTopPick) {
+    try {
+      await env.DB.prepare(
+        `ALTER TABLE wishlist_items ADD COLUMN is_top_pick INTEGER NOT NULL DEFAULT 0`
+      ).run();
+    } catch {
+      // Ignore if a concurrent isolate added the column first
+    }
+  }
+
+  READY_WISHLIST_DBS.add(env.DB);
 }
 
 const LEGACY_PREFIXES = [
@@ -1039,17 +1058,17 @@ export async function ensureMemberWishlistMigrated(env: Env, memberId: string): 
 /** Keep `interests.wishlist_text` synchronized with `wishlist_items` while preserving notes and chat history. */
 export async function syncInterestsWishlistTextFromItems(env: Env, memberId: string): Promise<string> {
   const { results } = await env.DB.prepare(
-    `SELECT title, url, notes
+    `SELECT title, url, notes, is_top_pick
      FROM wishlist_items
      WHERE member_id = ?
-     ORDER BY sort_order ASC, created_at ASC`
+     ORDER BY is_top_pick DESC, sort_order ASC, created_at ASC`
   )
     .bind(memberId)
-    .all<{ title: string; url: string; notes: string }>();
+    .all<{ title: string; url: string; notes: string; is_top_pick: number }>();
 
   const formatted = (results ?? [])
     .map((item) => {
-      let line = `• ${item.title}`;
+      let line = `• ${item.is_top_pick ? '★ ' : ''}${item.title}`;
       if (item.url) line += ` ${item.url}`;
       if (item.notes) line += ` — ${item.notes}`;
       return line;
@@ -1078,20 +1097,36 @@ export async function listOwnerWishlistItems(
 ): Promise<WishlistItemOwnerView[]> {
   await ensureMemberWishlistMigrated(env, memberId);
   const { results } = await env.DB.prepare(
-    `SELECT id, title, url, notes, sort_order, updated_at
+    `SELECT id, title, url, notes, is_top_pick, sort_order, updated_at
      FROM wishlist_items
      WHERE member_id = ?
-     ORDER BY sort_order ASC, created_at ASC`
+     ORDER BY is_top_pick DESC, sort_order ASC, created_at ASC`
   )
     .bind(memberId)
-    .all<WishlistItemOwnerView>();
-  return results ?? [];
+    .all<{
+      id: string;
+      title: string;
+      url: string;
+      notes: string;
+      is_top_pick: number;
+      sort_order: number;
+      updated_at: string;
+    }>();
+  return (results ?? []).map((r) => ({
+    id: r.id,
+    title: r.title,
+    url: r.url,
+    notes: r.notes,
+    is_top_pick: Boolean(r.is_top_pick),
+    sort_order: r.sort_order,
+    updated_at: r.updated_at,
+  }));
 }
 
 export async function addWishlistItem(
   env: Env,
   memberId: string,
-  input: { title: string; url?: string; notes?: string }
+  input: { title: string; url?: string; notes?: string; is_top_pick?: boolean }
 ): Promise<WishlistItemOwnerView> {
   await ensureMemberWishlistMigrated(env, memberId);
 
@@ -1101,6 +1136,7 @@ export async function addWishlistItem(
   }
   const url = sanitizeHttpUrl(input.url ?? '');
   const notes = (input.notes ?? '').trim().slice(0, 400);
+  const isTopPick = Boolean(input.is_top_pick);
 
   const stats = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt, COALESCE(MAX(sort_order), -1) AS max_sort
@@ -1121,16 +1157,16 @@ export async function addWishlistItem(
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO wishlist_items
-         (id, member_id, title, url, notes, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(id, memberId, title, url, notes, sortOrder, nowIso, nowIso),
+         (id, member_id, title, url, notes, is_top_pick, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, memberId, title, url, notes, isTopPick ? 1 : 0, sortOrder, nowIso, nowIso),
     env.DB.prepare(
       `INSERT OR IGNORE INTO wishlist_item_migrations (member_id, migrated_at) VALUES (?, ?)`
     ).bind(memberId, nowIso),
   ]);
 
   await syncInterestsWishlistTextFromItems(env, memberId);
-  return { id, title, url, notes, sort_order: sortOrder, updated_at: nowIso };
+  return { id, title, url, notes, is_top_pick: isTopPick, sort_order: sortOrder, updated_at: nowIso };
 }
 
 /** Update an owner's item fields while silently preserving any hidden claim status. */
@@ -1138,17 +1174,25 @@ export async function updateWishlistItem(
   env: Env,
   memberId: string,
   itemId: string,
-  input: { title?: string; url?: string; notes?: string }
+  input: { title?: string; url?: string; notes?: string; is_top_pick?: boolean }
 ): Promise<WishlistItemOwnerView | null> {
   await ensureMemberWishlistMigrated(env, memberId);
 
   const existing = await env.DB.prepare(
-    `SELECT id, title, url, notes, sort_order, updated_at
+    `SELECT id, title, url, notes, is_top_pick, sort_order, updated_at
      FROM wishlist_items
      WHERE id = ? AND member_id = ?`
   )
     .bind(itemId, memberId)
-    .first<WishlistItemOwnerView>();
+    .first<{
+      id: string;
+      title: string;
+      url: string;
+      notes: string;
+      is_top_pick: number;
+      sort_order: number;
+      updated_at: string;
+    }>();
   if (!existing) return null;
 
   const title =
@@ -1157,18 +1201,28 @@ export async function updateWishlistItem(
       : existing.title;
   const url = input.url !== undefined ? sanitizeHttpUrl(input.url) : existing.url;
   const notes = input.notes !== undefined ? input.notes.trim().slice(0, 400) : existing.notes;
+  const isTopPick =
+    input.is_top_pick !== undefined ? Boolean(input.is_top_pick) : Boolean(existing.is_top_pick);
   const nowIso = new Date().toISOString();
 
   await env.DB.prepare(
     `UPDATE wishlist_items
-     SET title = ?, url = ?, notes = ?, updated_at = ?
+     SET title = ?, url = ?, notes = ?, is_top_pick = ?, updated_at = ?
      WHERE id = ? AND member_id = ?`
   )
-    .bind(title, url, notes, nowIso, itemId, memberId)
+    .bind(title, url, notes, isTopPick ? 1 : 0, nowIso, itemId, memberId)
     .run();
 
   await syncInterestsWishlistTextFromItems(env, memberId);
-  return { ...existing, title, url, notes, updated_at: nowIso };
+  return {
+    id: existing.id,
+    title,
+    url,
+    notes,
+    is_top_pick: isTopPick,
+    sort_order: existing.sort_order,
+    updated_at: nowIso,
+  };
 }
 
 export async function deleteWishlistItem(
@@ -1198,19 +1252,27 @@ export async function deleteWishlistItem(
 export async function reconcileWishlistItemsFromList(
   env: Env,
   memberId: string,
-  nextItems: Array<{ id?: string; title: string; url?: string; notes?: string }>,
+  nextItems: Array<{ id?: string; title: string; url?: string; notes?: string; is_top_pick?: boolean }>,
   opts?: { replaceAll?: boolean; skipSyncText?: boolean }
 ): Promise<WishlistItemOwnerView[]> {
   await ensureMemberWishlistMigrated(env, memberId);
 
   const { results: existingRows } = await env.DB.prepare(
-    `SELECT id, title, url, notes, sort_order, updated_at
+    `SELECT id, title, url, notes, is_top_pick, sort_order, updated_at
      FROM wishlist_items
      WHERE member_id = ?
-     ORDER BY sort_order ASC, created_at ASC`
+     ORDER BY is_top_pick DESC, sort_order ASC, created_at ASC`
   )
     .bind(memberId)
-    .all<WishlistItemOwnerView>();
+    .all<{
+      id: string;
+      title: string;
+      url: string;
+      notes: string;
+      is_top_pick: number;
+      sort_order: number;
+      updated_at: string;
+    }>();
   const existing = existingRows ?? [];
 
   const normalized = nextItems
@@ -1218,7 +1280,13 @@ export async function reconcileWishlistItemsFromList(
       const title = item.title.trim().slice(0, 240);
       const url = sanitizeHttpUrl(item.url ?? '');
       const notes = (item.notes ?? '').trim().slice(0, 400);
-      return { id: item.id?.trim() || undefined, title, url, notes };
+      return {
+        id: item.id?.trim() || undefined,
+        title,
+        url,
+        notes,
+        is_top_pick: item.is_top_pick,
+      };
     })
     .filter((item) => item.title.length > 0)
     .slice(0, MAX_WISHLIST_ITEMS);
@@ -1248,21 +1316,33 @@ export async function reconcileWishlistItemsFromList(
     if (match) {
       matchedExistingIds.add(match.id);
       const nextOrder = opts?.replaceAll ? idx : match.sort_order;
+      const nextTopPick =
+        item.is_top_pick !== undefined ? (item.is_top_pick ? 1 : 0) : match.is_top_pick;
       statements.push(
         env.DB.prepare(
           `UPDATE wishlist_items
-           SET title = ?, url = ?, notes = ?, sort_order = ?, updated_at = ?
+           SET title = ?, url = ?, notes = ?, is_top_pick = ?, sort_order = ?, updated_at = ?
            WHERE id = ? AND member_id = ?`
-        ).bind(item.title, item.url, item.notes, nextOrder, nowIso, match.id, memberId)
+        ).bind(item.title, item.url, item.notes, nextTopPick, nextOrder, nowIso, match.id, memberId)
       );
     } else {
       const nextOrder = opts?.replaceAll ? idx : appendOrder++;
       statements.push(
         env.DB.prepare(
           `INSERT INTO wishlist_items
-             (id, member_id, title, url, notes, sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(generateId(), memberId, item.title, item.url, item.notes, nextOrder, nowIso, nowIso)
+             (id, member_id, title, url, notes, is_top_pick, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          generateId(),
+          memberId,
+          item.title,
+          item.url,
+          item.notes,
+          item.is_top_pick ? 1 : 0,
+          nextOrder,
+          nowIso,
+          nowIso
+        )
       );
     }
   });
@@ -1393,10 +1473,10 @@ export async function getShopperWishlistForMember(
   }
 
   const { results } = await env.DB.prepare(
-    `SELECT id, title, url, notes, sort_order, claimed_by_member_id, updated_at
+    `SELECT id, title, url, notes, is_top_pick, sort_order, claimed_by_member_id, updated_at
      FROM wishlist_items
      WHERE member_id = ?
-     ORDER BY sort_order ASC, created_at ASC`
+     ORDER BY is_top_pick DESC, sort_order ASC, created_at ASC`
   )
     .bind(targetMemberId)
     .all<{
@@ -1404,6 +1484,7 @@ export async function getShopperWishlistForMember(
       title: string;
       url: string;
       notes: string;
+      is_top_pick: number;
       sort_order: number;
       claimed_by_member_id: string | null;
       updated_at: string;
@@ -1424,6 +1505,7 @@ export async function getShopperWishlistForMember(
       title: r.title,
       url: r.url,
       notes: r.notes,
+      is_top_pick: Boolean(r.is_top_pick),
       sort_order: r.sort_order,
       claim_state,
     };
@@ -1673,10 +1755,19 @@ export async function listAdminWishlists(env: Env): Promise<
       migrated: number;
     }>(),
     env.DB.prepare(
-      `SELECT id, member_id, title, url, notes, sort_order, updated_at
+      `SELECT id, member_id, title, url, notes, is_top_pick, sort_order, updated_at
        FROM wishlist_items
-       ORDER BY sort_order ASC, created_at ASC`
-    ).all<WishlistItemOwnerView & { member_id: string }>(),
+       ORDER BY is_top_pick DESC, sort_order ASC, created_at ASC`
+    ).all<{
+      id: string;
+      member_id: string;
+      title: string;
+      url: string;
+      notes: string;
+      is_top_pick: number;
+      sort_order: number;
+      updated_at: string;
+    }>(),
   ]);
 
   const itemsByMember = new Map<string, WishlistItemOwnerView[]>();
@@ -1687,6 +1778,7 @@ export async function listAdminWishlists(env: Env): Promise<
       title: row.title,
       url: row.url,
       notes: row.notes,
+      is_top_pick: Boolean(row.is_top_pick),
       sort_order: row.sort_order,
       updated_at: row.updated_at,
     });

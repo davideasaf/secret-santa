@@ -75,14 +75,14 @@ export function renderDocument(opts: LayoutOptions): string {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap">
-<link rel="stylesheet" href="/app.css?v=20261127j">
+<link rel="stylesheet" href="/app.css?v=20261127k">
 </head>
 <body${bodyAttrs.length ? ' ' + bodyAttrs.join(' ') : ''}>
   <main class="${escapeHtml(pageClass)}">
     <div class="stationery-ornament" aria-hidden="true"></div>
     ${opts.content}
   </main>
-  <script src="/app.js?v=20261127j" defer></script>
+  <script src="/app.js?v=20261127k" defer></script>
 </body>
 </html>`;
 }

@@ -395,7 +395,7 @@ details.manual-wishlist-disclosure[open] > summary { display: flex; margin: 0 au
 /* ---- Inputs ---- */
 label { display: block; font-weight: 700; margin-bottom: var(--space-2); }
 .help { font-size: var(--text-small); color: var(--ink-soft); margin: calc(-1 * var(--space-1)) 0 var(--space-2); }
-input[type="text"], input[type="password"], input[type="tel"], input[type="email"], input[type="date"], textarea, select {
+input[type="text"], input[type="password"], input[type="tel"], input[type="email"], input[type="url"], input[type="date"], textarea, select {
   width: 100%;
   min-height: var(--input-h);
   padding: 12px 14px;
@@ -928,6 +928,58 @@ details.inline-disclosure.danger > summary { color: var(--berry); }
 .wishlist-list { list-style: none; margin: 0; padding: 0; }
 .wishlist-item { padding: 14px 0; border-bottom: 1px solid var(--hairline); }
 .wishlist-item:last-child { border-bottom: 0; }
+.wishlist-item.is-top-pick {
+  margin: 0 -10px;
+  padding: 14px 10px 14px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, rgba(198, 150, 58, 0.1) 0%, rgba(198, 150, 58, 0.02) 100%);
+}
+.wishlist-item.is-top-pick.is-claimed {
+  background: rgba(198, 150, 58, 0.04);
+  border-left-color: rgba(182, 131, 37, 0.35);
+}
+.top-pick-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px;
+  background: rgba(198, 150, 58, 0.2);
+  border: 1px solid rgba(182, 131, 37, 0.45);
+  color: var(--brass-ink);
+  font-size: 0.78rem; font-weight: 700; line-height: 1.3;
+}
+.star-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 40px; padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--paper-bright);
+  color: var(--ink-soft);
+  font: 700 var(--text-admin-small) / 1 var(--font-text);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.star-toggle:hover { background: var(--linen); color: var(--spruce); }
+.star-toggle.active {
+  background: rgba(198, 150, 58, 0.24);
+  border-color: var(--brass);
+  color: var(--brass-ink);
+}
+.star-toggle.active:hover { background: rgba(198, 150, 58, 0.34); }
+.review-star-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline-strong);
+  background: var(--paper-bright);
+  color: var(--ink-soft);
+  font-size: 1.1rem; line-height: 1;
+  cursor: pointer; flex: none;
+}
+.review-star-btn.active {
+  background: rgba(198, 150, 58, 0.24);
+  border-color: var(--brass);
+  color: var(--brass-ink);
+}
 .wishlist-empty-item { padding: 10px 0; }
 .wishlist-item-display { display: flex; flex-wrap: wrap; gap: 10px var(--space-3); align-items: flex-start; justify-content: space-between; }
 .wishlist-item-main { flex: 1 1 200px; min-width: 0; }
@@ -1180,7 +1232,11 @@ export const APP_JS = `(() => {
 
   function createShopperItemLi(item, targetMemberId, isEs) {
     const li = document.createElement('li');
-    li.className = 'wishlist-item' + (item.claim_state !== 'available' ? ' is-claimed' : '');
+    const isTopPick = Boolean(item.is_top_pick);
+    li.className =
+      'wishlist-item' +
+      (isTopPick ? ' is-top-pick' : '') +
+      (item.claim_state !== 'available' ? ' is-claimed' : '');
     li.setAttribute('data-item-id', item.id);
     li.setAttribute('data-claim-state', item.claim_state);
 
@@ -1195,6 +1251,12 @@ export const APP_JS = `(() => {
     titleEl.className = 'item-title';
     titleEl.textContent = item.title;
     titleRow.appendChild(titleEl);
+    if (isTopPick) {
+      const starBadge = document.createElement('span');
+      starBadge.className = 'top-pick-badge';
+      starBadge.textContent = isEs ? '★ Lo quiero mucho' : '★ Really want';
+      titleRow.appendChild(starBadge);
+    }
     const cleanUrl = sanitizeClientUrl(item.url);
     if (cleanUrl) {
       const a = document.createElement('a');
@@ -1522,10 +1584,27 @@ export const APP_JS = `(() => {
   const myItemsList = document.getElementById('my-wishlist-items');
   const addItemForm = document.getElementById('add-item-form');
 
+  function sortMyWishlistDom() {
+    if (!myItemsList) return;
+    const rows = Array.from(myItemsList.querySelectorAll(':scope > li[data-item-id]'));
+    rows.sort((a, b) => {
+      const aTop = a.getAttribute('data-top-pick') === '1' ? 1 : 0;
+      const bTop = b.getAttribute('data-top-pick') === '1' ? 1 : 0;
+      if (aTop !== bTop) return bTop - aTop;
+      const aSort = Number(a.getAttribute('data-sort-order') || '0');
+      const bSort = Number(b.getAttribute('data-sort-order') || '0');
+      return aSort - bSort;
+    });
+    rows.forEach((row) => myItemsList.appendChild(row));
+  }
+
   function createOwnerItemLi(item, isEsList) {
+    const topPick = Boolean(item.is_top_pick);
     const li = document.createElement('li');
-    li.className = 'wishlist-item';
+    li.className = 'wishlist-item' + (topPick ? ' is-top-pick' : '');
     li.setAttribute('data-item-id', item.id);
+    li.setAttribute('data-top-pick', topPick ? '1' : '0');
+    li.setAttribute('data-sort-order', String(typeof item.sort_order === 'number' ? item.sort_order : 0));
 
     const display = document.createElement('div');
     display.className = 'wishlist-item-display';
@@ -1557,6 +1636,18 @@ export const APP_JS = `(() => {
 
     const actions = document.createElement('div');
     actions.className = 'wishlist-item-actions';
+
+    const starForm = document.createElement('form');
+    starForm.method = 'post';
+    starForm.action = '/me/wishlist/items/' + encodeURIComponent(item.id) + '/top-pick';
+    starForm.className = 'inline-form item-star-form';
+    const starBtn = document.createElement('button');
+    starBtn.type = 'submit';
+    starBtn.className = 'star-toggle' + (topPick ? ' active' : '');
+    starBtn.setAttribute('aria-pressed', topPick ? 'true' : 'false');
+    starBtn.textContent = (topPick ? '★ ' : '☆ ') + (isEsList ? 'Lo quiero mucho' : 'Really want');
+    starForm.appendChild(starBtn);
+
     const editToggle = document.createElement('button');
     editToggle.type = 'button';
     editToggle.className = 'btn-text small-action item-edit-toggle';
@@ -1572,6 +1663,7 @@ export const APP_JS = `(() => {
     delBtn.textContent = isEsList ? 'Quitar' : 'Remove';
     delForm.appendChild(delBtn);
 
+    actions.appendChild(starForm);
     actions.appendChild(editToggle);
     actions.appendChild(delForm);
     display.appendChild(main);
@@ -1621,6 +1713,22 @@ export const APP_JS = `(() => {
     fNotes.appendChild(lNotes);
     fNotes.appendChild(iNotes);
 
+    const topPresent = document.createElement('input');
+    topPresent.type = 'hidden';
+    topPresent.name = 'is_top_pick_present';
+    topPresent.value = '1';
+    const fTop = document.createElement('label');
+    fTop.className = 'check-field mt-2';
+    const iTop = document.createElement('input');
+    iTop.type = 'checkbox';
+    iTop.name = 'is_top_pick';
+    iTop.value = '1';
+    iTop.checked = topPick;
+    const sTop = document.createElement('span');
+    sTop.textContent = isEsList ? '★ Lo quiero mucho (mostrar arriba)' : '★ Really want (pin to top)';
+    fTop.appendChild(iTop);
+    fTop.appendChild(sTop);
+
     const cardActions = document.createElement('div');
     cardActions.className = 'card-actions mt-3';
     const saveBtn = document.createElement('button');
@@ -1637,6 +1745,8 @@ export const APP_JS = `(() => {
     editForm.appendChild(fTitle);
     editForm.appendChild(fUrl);
     editForm.appendChild(fNotes);
+    editForm.appendChild(topPresent);
+    editForm.appendChild(fTop);
     editForm.appendChild(cardActions);
 
     li.appendChild(display);
@@ -1651,6 +1761,7 @@ export const APP_JS = `(() => {
       const titleInput = document.getElementById('new-item-title');
       const urlInput = document.getElementById('new-item-url');
       const notesInput = document.getElementById('new-item-notes');
+      const topPickInput = document.getElementById('new-item-top-pick');
       const addBtn = document.getElementById('add-item-btn');
       const errBox = document.getElementById('add-item-error');
       const title = titleInput ? titleInput.value.trim() : '';
@@ -1667,6 +1778,7 @@ export const APP_JS = `(() => {
             title,
             url: urlInput ? urlInput.value.trim() : '',
             notes: notesInput ? notesInput.value.trim() : '',
+            is_top_pick: Boolean(topPickInput && topPickInput.checked),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -1676,9 +1788,11 @@ export const APP_JS = `(() => {
         const emptyRow = myItemsList.querySelector('.wishlist-empty-item');
         if (emptyRow) emptyRow.remove();
         myItemsList.appendChild(createOwnerItemLi(data.item, isEsAdd));
+        sortMyWishlistDom();
         if (titleInput) titleInput.value = '';
         if (urlInput) urlInput.value = '';
         if (notesInput) notesInput.value = '';
+        if (topPickInput) topPickInput.checked = false;
         showToast(isEsAdd ? 'Agregado.' : 'Added.', false);
         scheduleScoreRefresh(false);
       } catch (err) {
@@ -1714,7 +1828,33 @@ export const APP_JS = `(() => {
       const itemId = li ? li.getAttribute('data-item-id') : '';
       if (!li || !itemId) return;
 
-      if (form.classList.contains('item-delete-form')) {
+      if (form.classList.contains('item-star-form')) {
+        e.preventDefault();
+        const btn = form.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch('/me/wishlist/items/' + encodeURIComponent(itemId) + '/top-pick', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok || !data.item) throw new Error('star_failed');
+          const nextLi = createOwnerItemLi(data.item, isEsList);
+          li.replaceWith(nextLi);
+          sortMyWishlistDom();
+          showToast(
+            data.item.is_top_pick
+              ? isEsList ? '★ Marcado como lo que más quieres.' : '★ Pinned as Really want.'
+              : isEsList ? 'Estrella quitada.' : 'Star removed.',
+            false
+          );
+          scheduleScoreRefresh(false);
+        } catch {
+          showToast(isEsList ? 'No se pudo actualizar.' : "Couldn't update star.", true);
+          if (btn) btn.disabled = false;
+        }
+      } else if (form.classList.contains('item-delete-form')) {
         e.preventDefault();
         const btn = form.querySelector('button[type="submit"]');
         if (btn) btn.disabled = true;
@@ -1743,6 +1883,7 @@ export const APP_JS = `(() => {
         const titleInput = form.querySelector('input[name="title"]');
         const urlInput = form.querySelector('input[name="url"]');
         const notesInput = form.querySelector('input[name="notes"]');
+        const topPickInput = form.querySelector('input[name="is_top_pick"]');
         const btn = form.querySelector('button[type="submit"]');
         const title = titleInput ? titleInput.value.trim() : '';
         if (!title) return;
@@ -1756,12 +1897,14 @@ export const APP_JS = `(() => {
               title,
               url: urlInput ? urlInput.value.trim() : '',
               notes: notesInput ? notesInput.value.trim() : '',
+              is_top_pick: Boolean(topPickInput && topPickInput.checked),
             }),
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || !data.ok || !data.item) throw new Error('edit_failed');
           const nextLi = createOwnerItemLi(data.item, isEsList);
           li.replaceWith(nextLi);
+          sortMyWishlistDom();
           showToast(isEsList ? 'Guardado.' : 'Saved.', false);
           scheduleScoreRefresh(false);
         } catch {
@@ -2258,9 +2401,27 @@ export const APP_JS = `(() => {
       const c = COPY[lang];
       const row = document.createElement('div');
       row.className = 'review-item-row';
+      let isTop = Boolean(item && item.is_top_pick);
+      row.setAttribute('data-top-pick', isTop ? '1' : '0');
 
       const top = document.createElement('div');
       top.className = 'review-item-row-top';
+
+      const starBtn = document.createElement('button');
+      starBtn.type = 'button';
+      starBtn.className = 'review-star-btn' + (isTop ? ' active' : '');
+      starBtn.textContent = isTop ? '★' : '☆';
+      starBtn.title = lang === 'es' ? 'Lo quiero mucho' : 'Really want';
+      starBtn.setAttribute('aria-label', lang === 'es' ? 'Marcar como lo que más quiero' : 'Mark as Really want');
+      starBtn.setAttribute('aria-pressed', isTop ? 'true' : 'false');
+      starBtn.addEventListener('click', () => {
+        isTop = !isTop;
+        row.setAttribute('data-top-pick', isTop ? '1' : '0');
+        starBtn.classList.toggle('active', isTop);
+        starBtn.textContent = isTop ? '★' : '☆';
+        starBtn.setAttribute('aria-pressed', isTop ? 'true' : 'false');
+      });
+
       const titleInput = document.createElement('input');
       titleInput.type = 'text';
       titleInput.className = 'ob-review-item-title';
@@ -2274,6 +2435,7 @@ export const APP_JS = `(() => {
       rmBtn.textContent = c.removeItem;
       rmBtn.addEventListener('click', () => row.remove());
 
+      top.appendChild(starBtn);
       top.appendChild(titleInput);
       top.appendChild(rmBtn);
 
@@ -2318,7 +2480,8 @@ export const APP_JS = `(() => {
         const notesEl = row.querySelector('.ob-review-item-notes');
         const title = titleEl ? titleEl.value.trim() : '';
         const notes = notesEl ? notesEl.value.trim() : '';
-        if (title) items.push({ title, notes });
+        const is_top_pick = row.getAttribute('data-top-pick') === '1';
+        if (title) items.push({ title, notes, is_top_pick });
       });
       return items;
     }

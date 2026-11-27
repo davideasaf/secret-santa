@@ -246,11 +246,16 @@ function formatUrlHost(url: string): string {
   }
 }
 
+function renderTopPickBadge(isEs: boolean): string {
+  return `<span class="top-pick-badge">★ ${isEs ? 'Lo quiero mucho' : 'Really want'}</span>`;
+}
+
 function renderOwnerItemRow(item: WishlistItemOwnerView, isEs: boolean): string {
   const idEsc = escapeHtml(item.id);
   const titleEsc = escapeHtml(item.title);
   const urlEsc = escapeHtml(item.url);
   const notesEsc = escapeHtml(item.notes);
+  const topPick = Boolean(item.is_top_pick);
   const linkBadge = item.url
     ? `<a class="item-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
     : '';
@@ -258,7 +263,7 @@ function renderOwnerItemRow(item: WishlistItemOwnerView, isEs: boolean): string 
     ? `<p class="item-notes">${renderTextWithLinksHtml(item.notes)}</p>`
     : '';
 
-  return `<li class="wishlist-item" data-item-id="${idEsc}">
+  return `<li class="wishlist-item${topPick ? ' is-top-pick' : ''}" data-item-id="${idEsc}" data-top-pick="${topPick ? '1' : '0'}" data-sort-order="${item.sort_order}">
     <div class="wishlist-item-display">
       <div class="wishlist-item-main">
         <div class="wishlist-item-title-row">
@@ -268,6 +273,9 @@ function renderOwnerItemRow(item: WishlistItemOwnerView, isEs: boolean): string 
         ${notesHtml}
       </div>
       <div class="wishlist-item-actions">
+        <form method="post" action="/me/wishlist/items/${idEsc}/top-pick" class="inline-form item-star-form">
+          <button type="submit" class="star-toggle${topPick ? ' active' : ''}" aria-pressed="${topPick ? 'true' : 'false'}">${topPick ? '★' : '☆'} <span>${isEs ? 'Lo quiero mucho' : 'Really want'}</span></button>
+        </form>
         <button type="button" class="btn-text small-action item-edit-toggle">${isEs ? 'Editar' : 'Edit'}</button>
         <form method="post" action="/me/wishlist/items/${idEsc}/delete" class="inline-form item-delete-form">
           <button type="submit" class="btn-text danger small-action">${isEs ? 'Quitar' : 'Remove'}</button>
@@ -287,6 +295,11 @@ function renderOwnerItemRow(item: WishlistItemOwnerView, isEs: boolean): string 
         <label for="edit-notes-${idEsc}">${isEs ? 'Detalle o talla (opcional)' : 'Note or size (optional)'}</label>
         <input id="edit-notes-${idEsc}" type="text" name="notes" value="${notesEsc}" maxlength="400" placeholder="${isEs ? 'Color, talla, tienda…' : 'Color, size, store…'}">
       </div>
+      <input type="hidden" name="is_top_pick_present" value="1">
+      <label class="check-field mt-2">
+        <input type="checkbox" name="is_top_pick" value="1"${topPick ? ' checked' : ''}>
+        <span>★ ${isEs ? 'Lo quiero mucho (mostrar arriba)' : 'Really want (pin to top)'}</span>
+      </label>
       <div class="card-actions mt-3">
         <button type="submit" class="btn btn-secondary btn-compact">${isEs ? 'Guardar' : 'Save'}</button>
         <button type="button" class="btn-text small-action item-edit-cancel">${isEs ? 'Cancelar' : 'Cancel'}</button>
@@ -305,7 +318,9 @@ function renderShopperItemRow(
   const memberEsc = escapeHtml(targetMemberId);
   const returnEsc = escapeHtml(returnTo);
   const isClaimed = item.claim_state !== 'available';
+  const topPick = Boolean(item.is_top_pick);
 
+  const topPickBadge = topPick ? renderTopPickBadge(isEs) : '';
   const linkBadge = item.url
     ? `<a class="item-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
     : '';
@@ -329,11 +344,12 @@ function renderShopperItemRow(
     claimControls = `<span class="claim-badge taken">${isEs ? 'Ya apartado' : 'Already claimed'}</span>`;
   }
 
-  return `<li class="wishlist-item${isClaimed ? ' is-claimed' : ''}" data-item-id="${idEsc}" data-claim-state="${item.claim_state}">
+  return `<li class="wishlist-item${topPick ? ' is-top-pick' : ''}${isClaimed ? ' is-claimed' : ''}" data-item-id="${idEsc}" data-claim-state="${item.claim_state}">
     <div class="wishlist-item-display">
       <div class="wishlist-item-main">
         <div class="wishlist-item-title-row">
           <span class="item-title">${escapeHtml(item.title)}</span>
+          ${topPickBadge}
           ${linkBadge}
         </div>
         ${notesHtml}
@@ -569,6 +585,10 @@ export function renderPersonPage(opts: {
               <input id="new-item-notes" type="text" name="notes" maxlength="400" placeholder="${isEs ? 'Color, talla, tienda…' : 'Color, size, store…'}">
             </div>
           </div>
+          <label class="check-field mt-2">
+            <input id="new-item-top-pick" type="checkbox" name="is_top_pick" value="1">
+            <span>★ ${isEs ? 'Lo quiero mucho (mostrar arriba)' : 'Really want (pin to top)'}</span>
+          </label>
           <p id="add-item-error" class="field-error" role="alert" hidden></p>
           <div class="mt-3">
             <button type="submit" id="add-item-btn" class="btn btn-secondary btn-auto">${isEs ? 'Agregar a mi lista' : 'Add to my wishlist'}</button>
@@ -755,17 +775,20 @@ export function renderMemberWishlistPage(opts: {
         ? `<p class="empty mt-4">${isEs ? 'Todavía no has agregado artículos a tu lista.' : "You haven't added any wishlist items yet."}</p>`
         : `<ul class="wishlist-list mt-4">${items
             .map((item) => {
+              const topPick = Boolean(item.is_top_pick);
+              const topPickBadge = topPick ? renderTopPickBadge(isEs) : '';
               const linkBadge = item.url
                 ? `<a class="item-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
                 : '';
               const notesHtml = item.notes
                 ? `<p class="item-notes">${renderTextWithLinksHtml(item.notes)}</p>`
                 : '';
-              return `<li class="wishlist-item">
+              return `<li class="wishlist-item${topPick ? ' is-top-pick' : ''}">
                 <div class="wishlist-item-display">
                   <div class="wishlist-item-main">
                     <div class="wishlist-item-title-row">
                       <span class="item-title">${escapeHtml(item.title)}</span>
+                      ${topPickBadge}
                       ${linkBadge}
                     </div>
                     ${notesHtml}
