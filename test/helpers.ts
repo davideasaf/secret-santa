@@ -53,7 +53,7 @@ export async function createTestApp(
     const fullUrl = pathOrUrl.startsWith('http') ? pathOrUrl : `${baseOrigin}${pathOrUrl}`;
     const headers = new Headers(init?.headers);
     const method = (init?.method ?? 'GET').toUpperCase();
-    if (method === 'POST' && !headers.has('Origin')) {
+    if ((method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE') && !headers.has('Origin')) {
       headers.set('Origin', new URL(fullUrl).origin);
     }
     const req = new Request(fullUrl, { ...init, headers });

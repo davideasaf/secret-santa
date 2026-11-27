@@ -8,15 +8,28 @@ import {
 } from '../auth';
 import { getAppConfig } from '../config';
 import {
+  addWishlistItem,
+  claimWishlistItem,
   consumeVoiceSessionQuota,
+  deleteWishlistItem,
+  ensureWishlistTables,
   getMemberInterests,
   getMemberOnboarding,
+  getOwnerWishlistScore,
   getSettings,
+  getShopperWishlistForMember,
+  listOwnerWishlistItems,
+  listWishlistDirectory,
   markOnboardingCompleted,
+  parseLegacyWishlistLines,
+  reconcileWishlistItemsFromList,
   refundVoiceSessionQuota,
   saveMemberInterests,
+  saveMemberNotesOnly,
   saveOnboardingAnswer,
   setMemberPreferences,
+  unclaimWishlistItem,
+  updateWishlistItem,
 } from '../data';
 import {
   SESSION_MAX_AGE_SECONDS,
@@ -36,23 +49,34 @@ import {
   isValidOnboardingQid,
   synthesizeWishlistWithTerra,
 } from '../onboarding';
+import { computeWishlistScoreHash, scoreWishlistWithTerra } from '../scoring';
 import type { ChatTurn, Env, OnboardingLang } from '../types';
 import {
   renderInterviewPage,
   renderJoinConfirm,
   renderJoinUnavailable,
   renderLoggedOutHome,
+  renderMemberWishlistPage,
   renderOnboardingPage,
   renderPersonPage,
   renderRelinkRequested,
   renderSwitchPage,
+  renderWishlistsDirectoryPage,
 } from '../views/member';
 
 const MEMBER_FLASH_MESSAGES: Record<string, string> = {
   saved: 'Saved.',
   chat_done: 'Added to your wishlist.',
   logged_out: "You're logged out.",
+  claimed: 'Crossed off!',
+  unclaimed: 'Unmarked.',
 };
+
+function sanitizeLocalRedirect(raw: string | null | undefined, fallback: string): string {
+  const val = (raw ?? '').trim();
+  if (!val.startsWith('/') || val.startsWith('//')) return fallback;
+  return val;
+}
 
 /** Longest single interview answer we store or send on. */
 const INTERVIEW_MESSAGE_MAX = 1000;
@@ -210,12 +234,14 @@ export async function handleMemberRoutes(
       );
     }
 
-    const [onboarding, interests] = await Promise.all([
+    const [onboarding, interests, ownerItems] = await Promise.all([
       getMemberOnboarding(env, result.memberId),
       getMemberInterests(env, result.memberId),
+      listOwnerWishlistItems(env, result.memberId),
     ]);
     const hasWishlist = Boolean(
-      interests && (interests.wishlist_text.trim() || interests.notes_text.trim())
+      ownerItems.length > 0 ||
+        (interests && (interests.wishlist_text.trim() || interests.notes_text.trim()))
     );
     const destination = !onboarding.completed_at && !hasWishlist ? '/me/onboarding' : '/me';
 
@@ -288,30 +314,52 @@ export async function handleMemberRoutes(
     const session = await getMemberSession(request, env);
     if (!session) return redirectResponse('/', 302);
 
-    const [settings, interests, onboarding] = await Promise.all([
+    await ensureWishlistTables(env);
+    const [settings, interests, onboarding, wishlistItems, qualityScore] = await Promise.all([
       getSettings(env),
       getMemberInterests(env, session.member_id),
       getMemberOnboarding(env, session.member_id),
+      listOwnerWishlistItems(env, session.member_id),
+      getOwnerWishlistScore(env, session.member_id),
     ]);
+
+    const notesText = interests?.notes_text ?? '';
+    const wishlistText = interests?.wishlist_text ?? '';
+    const hasContent = Boolean(wishlistItems.length > 0 || wishlistText.trim() || notesText.trim());
+    const contentHash = hasContent
+      ? await computeWishlistScoreHash({
+          items: wishlistItems,
+          notesText,
+          budgetText: settings.budget_text,
+          lang: onboarding.preferred_lang,
+          isKid: onboarding.is_kid,
+        })
+      : '';
+    const scoreStale = hasContent && qualityScore?.content_hash !== contentHash;
 
     const msgKey = url.searchParams.get('msg') ?? '';
     const spanishFlash: Record<string, string> = {
       saved: 'Guardado.',
       chat_done: 'Agregado a tu lista.',
+      claimed: '¡Apartado!',
+      unclaimed: 'Desmarcado.',
     };
     const flash =
       onboarding.preferred_lang === 'es'
         ? spanishFlash[msgKey] ?? MEMBER_FLASH_MESSAGES[msgKey]
         : MEMBER_FLASH_MESSAGES[msgKey];
 
-    // NEVER decrypt or include recipient data on GET /me
+    // NEVER decrypt or include recipient data on GET /me, and NEVER expose claim data on owner items
     const html = renderPersonPage({
       memberName: session.member_name,
       settings,
       drawn: Boolean(settings.draw_run_at),
-      wishlistText: interests?.wishlist_text ?? '',
-      notesText: interests?.notes_text ?? '',
+      wishlistText,
+      notesText,
       wishlistUpdatedAt: interests?.updated_at ?? null,
+      wishlistItems,
+      qualityScore,
+      scoreStale,
       flash,
       onboardingCompleted: Boolean(onboarding.completed_at),
       lang: onboarding.preferred_lang,
@@ -320,7 +368,7 @@ export async function handleMemberRoutes(
     return htmlResponse(method === 'HEAD' ? '' : html, 200);
   }
 
-  // ---- Save wishlist `POST /me/wishlist` ----
+  // ---- Save wishlist or notes `POST /me/wishlist` ----
   if (pathname === '/me/wishlist' && method === 'POST') {
     const session = await getMemberSession(request, env);
     const wantsJson = (request.headers.get('Accept') ?? '').includes('application/json');
@@ -331,35 +379,338 @@ export async function handleMemberRoutes(
       return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
     }
 
+    let hasWishlistText = false;
     let wishlistText = '';
     let notesText = '';
     const contentType = request.headers.get('Content-Type') ?? '';
     if (contentType.includes('application/json')) {
       const body = (await request.json().catch(() => ({}))) as {
-        wishlist_text?: string;
-        notes_text?: string;
+        wishlist_text?: unknown;
+        notes_text?: unknown;
       };
-      wishlistText = String(body.wishlist_text ?? '');
+      if (typeof body.wishlist_text === 'string') {
+        hasWishlistText = true;
+        wishlistText = body.wishlist_text;
+      }
       notesText = String(body.notes_text ?? '');
     } else {
       const form = await request.formData();
-      wishlistText = String(form.get('wishlist_text') ?? '');
+      if (form.has('wishlist_text')) {
+        hasWishlistText = true;
+        wishlistText = String(form.get('wishlist_text') ?? '');
+      }
       notesText = String(form.get('notes_text') ?? '');
     }
 
-    const updatedAt = await saveMemberInterests(env, session.member_id, {
-      wishlist_text: wishlistText,
-      notes_text: notesText,
-    });
+    let updatedAt: string;
+    if (hasWishlistText) {
+      updatedAt = await saveMemberInterests(env, session.member_id, {
+        wishlist_text: wishlistText,
+        notes_text: notesText,
+      });
+      await reconcileWishlistItemsFromList(
+        env,
+        session.member_id,
+        parseLegacyWishlistLines(wishlistText),
+        { replaceAll: true, skipSyncText: true }
+      );
+    } else {
+      updatedAt = await saveMemberNotesOnly(env, session.member_id, notesText);
+    }
 
     if (wantsJson) {
       return jsonResponse({
         ok: true,
         updated_at: updatedAt,
         saved_label: `Saved ${formatDateLong(updatedAt)}.`,
+        score_stale: true,
       });
     }
     return redirectResponse('/me?msg=saved', 303);
+  }
+
+  // ---- Owner individual wishlist items CRUD ----
+  if (pathname === '/me/wishlist/items' && method === 'POST') {
+    const session = await getMemberSession(request, env);
+    const wantsJson = (request.headers.get('Accept') ?? '').includes('application/json');
+    if (!session) {
+      return wantsJson ? jsonResponse({ error: 'Not signed in' }, 401) : redirectResponse('/', 303);
+    }
+    if (!verifySameOrigin(request)) {
+      return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
+    }
+
+    let title = '';
+    let itemUrl = '';
+    let notes = '';
+    const contentType = request.headers.get('Content-Type') ?? '';
+    if (contentType.includes('application/json')) {
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: unknown;
+        url?: unknown;
+        notes?: unknown;
+      };
+      title = typeof body.title === 'string' ? body.title : '';
+      itemUrl = typeof body.url === 'string' ? body.url : '';
+      notes = typeof body.notes === 'string' ? body.notes : '';
+    } else {
+      const form = await request.formData();
+      title = String(form.get('title') ?? '');
+      itemUrl = String(form.get('url') ?? '');
+      notes = String(form.get('notes') ?? '');
+    }
+
+    if (!title.trim()) {
+      return wantsJson
+        ? jsonResponse({ error: 'Enter a gift idea first.' }, 400)
+        : redirectResponse('/me', 303);
+    }
+
+    try {
+      const item = await addWishlistItem(env, session.member_id, {
+        title,
+        url: itemUrl,
+        notes,
+      });
+      if (wantsJson) {
+        return jsonResponse({ ok: true, item, score_stale: true }, 201);
+      }
+      return redirectResponse('/me?msg=saved', 303);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add item.';
+      return wantsJson ? jsonResponse({ error: msg }, 400) : redirectResponse('/me', 303);
+    }
+  }
+
+  const editItemApiMatch = /^\/me\/wishlist\/items\/([^/]+)$/.exec(pathname);
+  const editItemPostMatch = /^\/me\/wishlist\/items\/([^/]+)\/edit$/.exec(pathname);
+  if (
+    (editItemApiMatch && method === 'PATCH') ||
+    (editItemPostMatch && method === 'POST')
+  ) {
+    const itemId = decodeURIComponent((editItemApiMatch ?? editItemPostMatch)![1]);
+    const session = await getMemberSession(request, env);
+    const wantsJson =
+      method === 'PATCH' || (request.headers.get('Accept') ?? '').includes('application/json');
+    if (!session) {
+      return wantsJson ? jsonResponse({ error: 'Not signed in' }, 401) : redirectResponse('/', 303);
+    }
+    if (!verifySameOrigin(request)) {
+      return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
+    }
+
+    let title: string | undefined;
+    let itemUrl: string | undefined;
+    let notes: string | undefined;
+    const contentType = request.headers.get('Content-Type') ?? '';
+    if (contentType.includes('application/json')) {
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: unknown;
+        url?: unknown;
+        notes?: unknown;
+      };
+      if (typeof body.title === 'string') title = body.title;
+      if (typeof body.url === 'string') itemUrl = body.url;
+      if (typeof body.notes === 'string') notes = body.notes;
+    } else {
+      const form = await request.formData();
+      if (form.has('title')) title = String(form.get('title') ?? '');
+      if (form.has('url')) itemUrl = String(form.get('url') ?? '');
+      if (form.has('notes')) notes = String(form.get('notes') ?? '');
+    }
+
+    const updated = await updateWishlistItem(env, session.member_id, itemId, {
+      title,
+      url: itemUrl,
+      notes,
+    });
+    if (!updated) {
+      return wantsJson ? jsonResponse({ error: 'Item not found.' }, 404) : redirectResponse('/me', 303);
+    }
+    if (wantsJson) {
+      return jsonResponse({ ok: true, item: updated, score_stale: true });
+    }
+    return redirectResponse('/me?msg=saved', 303);
+  }
+
+  const delItemApiMatch = /^\/me\/wishlist\/items\/([^/]+)$/.exec(pathname);
+  const delItemPostMatch = /^\/me\/wishlist\/items\/([^/]+)\/delete$/.exec(pathname);
+  if (
+    (delItemApiMatch && method === 'DELETE') ||
+    (delItemPostMatch && method === 'POST')
+  ) {
+    const itemId = decodeURIComponent((delItemApiMatch ?? delItemPostMatch)![1]);
+    const session = await getMemberSession(request, env);
+    const wantsJson =
+      method === 'DELETE' || (request.headers.get('Accept') ?? '').includes('application/json');
+    if (!session) {
+      return wantsJson ? jsonResponse({ error: 'Not signed in' }, 401) : redirectResponse('/', 303);
+    }
+    if (!verifySameOrigin(request)) {
+      return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
+    }
+
+    const deleted = await deleteWishlistItem(env, session.member_id, itemId);
+    if (!deleted) {
+      return wantsJson ? jsonResponse({ error: 'Item not found.' }, 404) : redirectResponse('/me', 303);
+    }
+    if (wantsJson) {
+      return jsonResponse({ ok: true, score_stale: true });
+    }
+    return redirectResponse('/me?msg=saved', 303);
+  }
+
+  // ---- Owner-only private wishlist quality score ----
+  if ((pathname === '/api/me/wishlist-score' || pathname === '/me/wishlist-score') && method === 'POST') {
+    const session = await getMemberSession(request, env);
+    const wantsJson =
+      pathname === '/api/me/wishlist-score' ||
+      (request.headers.get('Accept') ?? '').includes('application/json');
+    if (!session) {
+      return wantsJson ? jsonResponse({ error: 'Not signed in' }, 401) : redirectResponse('/', 303);
+    }
+    if (!verifySameOrigin(request)) {
+      return wantsJson ? jsonResponse({ error: 'Forbidden' }, 403) : redirectResponse('/me', 303);
+    }
+
+    let force = false;
+    if ((request.headers.get('Content-Type') ?? '').includes('application/json')) {
+      const body = (await request.json().catch(() => ({}))) as { force?: unknown };
+      force = body.force === true;
+    } else if (pathname === '/me/wishlist-score') {
+      force = true;
+    }
+
+    await ensureWishlistTables(env);
+    const [settings, interests, onboarding, items] = await Promise.all([
+      getSettings(env),
+      getMemberInterests(env, session.member_id),
+      getMemberOnboarding(env, session.member_id),
+      listOwnerWishlistItems(env, session.member_id),
+    ]);
+
+    const res = await scoreWishlistWithTerra(env, {
+      memberId: session.member_id,
+      memberName: session.member_name,
+      items,
+      notesText: interests?.notes_text ?? '',
+      budgetText: settings.budget_text,
+      lang: onboarding.preferred_lang,
+      isKid: onboarding.is_kid,
+      force,
+    });
+
+    if (!wantsJson) {
+      return redirectResponse('/me', 303);
+    }
+    return jsonResponse({
+      ok: true,
+      score: res?.score ?? null,
+      cached: res?.cached ?? false,
+    });
+  }
+
+  // ---- Shared family/group wishlists directory & spoiler-free claiming ----
+  if (pathname === '/wishlists' && (method === 'GET' || method === 'HEAD')) {
+    const session = await getMemberSession(request, env);
+    if (!session) return redirectResponse('/', 302);
+
+    const [entries, onboarding] = await Promise.all([
+      listWishlistDirectory(env, session.member_id),
+      getMemberOnboarding(env, session.member_id),
+    ]);
+
+    const html = renderWishlistsDirectoryPage({
+      memberName: session.member_name,
+      entries,
+      lang: onboarding.preferred_lang,
+      config,
+    });
+    return htmlResponse(method === 'HEAD' ? '' : html, 200);
+  }
+
+  const claimApiMatch = /^\/api\/wishlists\/items\/([^/]+)\/(claim|unclaim)$/.exec(pathname);
+  if (claimApiMatch && method === 'POST') {
+    const session = await getMemberSession(request, env);
+    if (!session) return jsonResponse({ error: 'Not signed in' }, 401);
+    if (!verifySameOrigin(request)) return jsonResponse({ error: 'Forbidden' }, 403);
+
+    const itemId = decodeURIComponent(claimApiMatch[1]);
+    const action = claimApiMatch[2];
+    const res =
+      action === 'claim'
+        ? await claimWishlistItem(env, session.member_id, itemId)
+        : await unclaimWishlistItem(env, session.member_id, itemId);
+
+    if (!res.ok) {
+      return jsonResponse({ error: res.error }, res.status);
+    }
+    return jsonResponse({ ok: true, claim_state: res.claim_state });
+  }
+
+  const claimNoJsMatch = /^\/wishlists\/([^/]+)\/items\/([^/]+)\/(claim|unclaim)$/.exec(pathname);
+  if (claimNoJsMatch && method === 'POST') {
+    const session = await getMemberSession(request, env);
+    if (!session) return redirectResponse('/', 303);
+    const targetId = decodeURIComponent(claimNoJsMatch[1]);
+    const fallbackUrl = `/wishlists/${encodeURIComponent(targetId)}`;
+    if (!verifySameOrigin(request)) return redirectResponse(fallbackUrl, 303);
+
+    const itemId = decodeURIComponent(claimNoJsMatch[2]);
+    const action = claimNoJsMatch[3];
+    const form = await request.formData();
+    const returnTo = sanitizeLocalRedirect(String(form.get('return_to') ?? ''), fallbackUrl);
+
+    const res =
+      action === 'claim'
+        ? await claimWishlistItem(env, session.member_id, itemId)
+        : await unclaimWishlistItem(env, session.member_id, itemId);
+
+    if (!res.ok) {
+      return redirectResponse(returnTo, 303);
+    }
+    const sep = returnTo.includes('?') ? '&' : '?';
+    return redirectResponse(`${returnTo}${sep}msg=${action === 'claim' ? 'claimed' : 'unclaimed'}`, 303);
+  }
+
+  const wishlistDetailMatch = /^\/wishlists\/([^/]+)$/.exec(pathname);
+  if (wishlistDetailMatch && (method === 'GET' || method === 'HEAD')) {
+    const session = await getMemberSession(request, env);
+    if (!session) return redirectResponse('/', 302);
+
+    const targetMemberId = decodeURIComponent(wishlistDetailMatch[1]);
+    const [detail, onboarding] = await Promise.all([
+      getShopperWishlistForMember(env, session.member_id, targetMemberId),
+      getMemberOnboarding(env, session.member_id),
+    ]);
+    if (!detail) {
+      return null;
+    }
+
+    const msgKey = url.searchParams.get('msg') ?? '';
+    const spanishFlash: Record<string, string> = {
+      claimed: '¡Apartado!',
+      unclaimed: 'Desmarcado.',
+    };
+    const flash =
+      onboarding.preferred_lang === 'es'
+        ? spanishFlash[msgKey] ?? MEMBER_FLASH_MESSAGES[msgKey]
+        : MEMBER_FLASH_MESSAGES[msgKey];
+
+    const html = renderMemberWishlistPage({
+      viewerName: session.member_name,
+      targetName: detail.member.name,
+      targetMemberId: detail.member.id,
+      isMe: detail.is_me,
+      notesText: detail.notes_text,
+      updatedAt: detail.updated_at,
+      ownerItems: detail.owner_items,
+      shopperItems: detail.shopper_items,
+      lang: onboarding.preferred_lang,
+      flash,
+      config,
+    });
+    return htmlResponse(method === 'HEAD' ? '' : html, 200);
   }
 
   // ---- No-JS reveal fallback `POST /me/reveal` ----
@@ -368,11 +719,14 @@ export async function handleMemberRoutes(
     if (!session) return redirectResponse('/', 303);
     if (!verifySameOrigin(request)) return redirectResponse('/me', 303);
 
-    const [settings, interests, match, onboarding] = await Promise.all([
+    await ensureWishlistTables(env);
+    const [settings, interests, match, onboarding, wishlistItems, qualityScore] = await Promise.all([
       getSettings(env),
       getMemberInterests(env, session.member_id),
       getDecryptedMatchForMember(env, session),
       getMemberOnboarding(env, session.member_id),
+      listOwnerWishlistItems(env, session.member_id),
+      getOwnerWishlistScore(env, session.member_id),
     ]);
 
     const html = renderPersonPage({
@@ -382,6 +736,9 @@ export async function handleMemberRoutes(
       wishlistText: interests?.wishlist_text ?? '',
       notesText: interests?.notes_text ?? '',
       wishlistUpdatedAt: interests?.updated_at ?? null,
+      wishlistItems,
+      qualityScore,
+      scoreStale: false,
       onboardingCompleted: Boolean(onboarding.completed_at),
       lang: onboarding.preferred_lang,
       config,
@@ -448,6 +805,12 @@ export async function handleMemberRoutes(
       notes_text: turn.notes_text,
       interview_json: JSON.stringify(turn.transcript),
     });
+    await reconcileWishlistItemsFromList(
+      env,
+      session.member_id,
+      parseLegacyWishlistLines(turn.wishlist_text),
+      { replaceAll: false, skipSyncText: true }
+    );
 
     return redirectResponse('/me/interview', 303);
   }
@@ -484,6 +847,12 @@ export async function handleMemberRoutes(
       notes_text: turn.notes_text,
       interview_json: JSON.stringify(turn.transcript),
     });
+    await reconcileWishlistItemsFromList(
+      env,
+      session.member_id,
+      parseLegacyWishlistLines(turn.wishlist_text),
+      { replaceAll: false, skipSyncText: true }
+    );
 
     return jsonResponse({
       reply: turn.reply,
@@ -637,19 +1006,36 @@ export async function handleMemberRoutes(
     if (!verifySameOrigin(request)) return jsonResponse({ error: 'Forbidden' }, 403);
 
     const body = (await request.json().catch(() => ({}))) as {
+      items?: unknown;
       wishlist_text?: unknown;
       notes_text?: unknown;
     };
     const wishlist_text = typeof body.wishlist_text === 'string' ? body.wishlist_text : '';
     const notes_text = typeof body.notes_text === 'string' ? body.notes_text : '';
 
-    const updatedAt = await saveMemberInterests(env, session.member_id, {
-      wishlist_text,
-      notes_text,
+    const structuredItems = Array.isArray(body.items)
+      ? body.items
+          .filter(
+            (entry): entry is { id?: string; title: string; url?: string; notes?: string } =>
+              Boolean(entry) &&
+              typeof (entry as { title?: unknown }).title === 'string' &&
+              (entry as { title: string }).title.trim().length > 0
+          )
+          .map((entry) => ({
+            id: typeof entry.id === 'string' ? entry.id : undefined,
+            title: entry.title,
+            url: typeof entry.url === 'string' ? entry.url : '',
+            notes: typeof entry.notes === 'string' ? entry.notes : '',
+          }))
+      : parseLegacyWishlistLines(wishlist_text);
+
+    await saveMemberNotesOnly(env, session.member_id, notes_text);
+    await reconcileWishlistItemsFromList(env, session.member_id, structuredItems, {
+      replaceAll: true,
     });
     await markOnboardingCompleted(env, session.member_id);
 
-    return jsonResponse({ ok: true, updated_at: updatedAt });
+    return jsonResponse({ ok: true, updated_at: new Date().toISOString() });
   }
 
   return null;

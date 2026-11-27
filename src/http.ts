@@ -251,3 +251,52 @@ export function formatDevicePhrase(hint: string): string {
 export function canonicalPair(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
 }
+
+/** Validate and normalize an optional external HTTP(S) URL. Returns '' if empty or unsafe. */
+export function sanitizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const candidate = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+/** Render plain text with safe clickable HTTP(S) links. */
+export function renderTextWithLinksHtml(text: string): string {
+  if (!text) return '';
+  const urlRegex = /https?:\/\/[^\s<>()]+/gi;
+  let out = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = urlRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      out += escapeHtml(text.slice(lastIndex, match.index));
+    }
+    let rawUrl = match[0];
+    let trailing = '';
+    while (rawUrl.length > 0 && /[.,;!?)}\]]$/.test(rawUrl)) {
+      trailing = rawUrl.slice(-1) + trailing;
+      rawUrl = rawUrl.slice(0, -1);
+    }
+    const cleanUrl = sanitizeHttpUrl(rawUrl);
+    if (cleanUrl) {
+      out += `<a href="${escapeHtml(cleanUrl)}" target="_blank" rel="noopener noreferrer" class="inline-link">${escapeHtml(rawUrl)}</a>${escapeHtml(trailing)}`;
+    } else {
+      out += escapeHtml(match[0]);
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    out += escapeHtml(text.slice(lastIndex));
+  }
+  return out;
+}

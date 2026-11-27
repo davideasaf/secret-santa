@@ -124,3 +124,47 @@ export interface MintedLinkResult {
   expires_at: string;
   kind: 'invite' | 'relink';
 }
+
+export interface WishlistItemOwnerView {
+  id: string;
+  title: string;
+  url: string;
+  notes: string;
+  sort_order: number;
+  updated_at: string;
+}
+
+export type WishlistClaimState = 'available' | 'claimed_by_me' | 'claimed_by_other';
+
+export interface WishlistItemShopperView {
+  id: string;
+  title: string;
+  url: string;
+  notes: string;
+  sort_order: number;
+  claim_state: WishlistClaimState;
+}
+
+export interface WishlistDirectoryEntry {
+  id: string;
+  name: string;
+  is_me: boolean;
+  item_count: number;
+  available_count: number | null;
+  has_notes: boolean;
+  updated_at: string | null;
+}
+
+export type WishlistQualityTier = 'great' | 'good' | 'needs_work' | 'poor';
+
+export interface WishlistQualityScore {
+  overall_score: number;
+  tier: WishlistQualityTier;
+  summary: string;
+  specificity_note: string;
+  budget_note: string;
+  tips: string[];
+  model: string;
+  scored_at: string;
+  content_hash: string;
+}

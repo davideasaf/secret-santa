@@ -6,6 +6,7 @@ import {
   sha256Hex,
   timingSafeEqual,
 } from './crypto';
+import { getShopperWishlistForMember } from './data';
 import {
   ADMIN_SESSION_MAX_AGE_SECONDS,
   SESSION_MAX_AGE_SECONDS,
@@ -14,7 +15,13 @@ import {
   parseCookies,
   parseDeviceHint,
 } from './http';
-import type { Env, MagicLinkRow, MintedLinkResult, SessionInfo } from './types';
+import type {
+  Env,
+  MagicLinkRow,
+  MintedLinkResult,
+  SessionInfo,
+  WishlistItemShopperView,
+} from './types';
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const RELINK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -374,7 +381,13 @@ export async function getDecryptedMatchForMember(
   session: SessionInfo
 ): Promise<{
   drawn: boolean;
-  recipient?: { name: string; wishlist_text: string; notes_text: string };
+  recipient?: {
+    id: string;
+    name: string;
+    wishlist_text: string;
+    notes_text: string;
+    items: WishlistItemShopperView[];
+  };
 }> {
   const settings = await env.DB.prepare(`SELECT draw_run_at FROM settings WHERE id = 1`)
     .first<{ draw_run_at: string | null }>();
@@ -404,6 +417,7 @@ export async function getDecryptedMatchForMember(
     row.iv
   );
 
+  const shopperView = await getShopperWishlistForMember(env, session.member_id, recipientId);
   const recipient = await env.DB.prepare(
     `SELECT m.name, COALESCE(i.wishlist_text, '') AS wishlist_text, COALESCE(i.notes_text, '') AS notes_text
      FROM members m
@@ -420,9 +434,11 @@ export async function getDecryptedMatchForMember(
   return {
     drawn: true,
     recipient: {
+      id: recipientId,
       name: recipient.name,
       wishlist_text: recipient.wishlist_text,
       notes_text: recipient.notes_text,
+      items: shopperView?.shopper_items ?? [],
     },
   };
 }

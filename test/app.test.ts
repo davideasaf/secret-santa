@@ -1329,3 +1329,415 @@ describe('11. Reusable branding & organizer customization via env vars', () => {
     expect(usedHtml).toContain('Ask Jordan for a new link');
   });
 });
+
+describe('12. Shared wishlists, anonymous spoiler-free claiming, private quality score, and onboarding back nav', () => {
+  it('auto-migrates legacy wishlists once, preserves claims on edit, and supports item CRUD', async () => {
+    const { app, members } = await setupWithFakeMembers(['Fake Alice', 'Fake Bob', 'Fake Carol']);
+
+    const aliceCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[0].id)).token),
+      '__Host-santa_session'
+    )!;
+    const bobCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[1].id)).token),
+      '__Host-santa_session'
+    )!;
+
+    // Seed legacy multiline wishlist directly in D1 before migration
+    await app.env.DB.prepare(
+      `INSERT INTO interests (member_id, wishlist_text, notes_text, interview_json, updated_at)
+       VALUES (?, ?, ?, '[]', ?)`
+    )
+      .bind(
+        members[0].id,
+        '• Pour-over kettle https://example.com/kettle\n• Merino wool socks — size M',
+        'No scented candles please',
+        new Date().toISOString()
+      )
+      .run();
+
+    // GET /me triggers one-time migration and renders discrete items without exposing any claim state
+    const aliceMe = await (await app.fetch('/me', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceMe).toContain('Pour-over kettle');
+    expect(aliceMe).toContain('https://example.com/kettle');
+    expect(aliceMe).toContain('Merino wool socks');
+    expect(aliceMe).toContain('size M');
+    expect(aliceMe).not.toContain('Already claimed');
+    expect(aliceMe).not.toContain('I got this');
+
+    // Add a new item (rejects unsafe javascript: URL while keeping valid title)
+    const addRes = await app.fetch('/me/wishlist/items', {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        title: 'Coffee grinder',
+        url: 'javascript:alert(1)',
+        notes: 'Manual burr',
+      }),
+    });
+    expect(addRes.status).toBe(201);
+    const added = (await addRes.json()) as { ok: boolean; item: { id: string; url: string } };
+    expect(added.ok).toBe(true);
+    expect(added.item.url).toBe('');
+
+    // Bob claims the Coffee grinder on Alice's shared list
+    const claimRes = await app.fetch(`/api/wishlists/items/${added.item.id}/claim`, {
+      method: 'POST',
+      headers: { Cookie: bobCookie, Accept: 'application/json' },
+    });
+    expect(claimRes.status).toBe(200);
+    expect(await claimRes.json()).toEqual({ ok: true, claim_state: 'claimed_by_me' });
+
+    // Alice edits the Coffee grinder -> Bob's hidden claim MUST be preserved
+    const editRes = await app.fetch(`/me/wishlist/items/${added.item.id}`, {
+      method: 'PATCH',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        title: 'Hand coffee grinder',
+        url: 'https://example.com/grinder',
+        notes: 'Stainless steel burr',
+      }),
+    });
+    expect(editRes.status).toBe(200);
+    const edited = (await editRes.json()) as { item: { title: string; url: string } };
+    expect(edited.item.title).toBe('Hand coffee grinder');
+    expect(edited.item.url).toBe('https://example.com/grinder');
+
+    const bobView = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: bobCookie } })
+    ).text();
+    expect(bobView).toContain('Hand coffee grinder');
+    expect(bobView).toContain('You got this');
+
+    // Deleting all items must NOT re-import legacy interests.wishlist_text
+    const rows = await app.env.DB.prepare(`SELECT id FROM wishlist_items WHERE member_id = ?`)
+      .bind(members[0].id)
+      .all<{ id: string }>();
+    for (const r of rows.results) {
+      const del = await app.fetch(`/me/wishlist/items/${r.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: aliceCookie, Accept: 'application/json' },
+      });
+      expect(del.status).toBe(200);
+    }
+    const aliceAfterDelete = await (await app.fetch('/me', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceAfterDelete).toContain('No wishlist items added yet.');
+    const listStart = aliceAfterDelete.indexOf('id="my-wishlist-items"');
+    const listEnd = aliceAfterDelete.indexOf('</ul>', listStart);
+    const itemsListHtml = aliceAfterDelete.slice(listStart, listEnd);
+    expect(itemsListHtml).not.toContain('Pour-over kettle');
+    expect(itemsListHtml).not.toContain('Merino wool socks');
+  });
+
+  it('enforces anonymous spoiler-free claiming across /wishlists, /me, and /api/me/match', async () => {
+    const { app, members } = await setupWithFakeMembers([
+      'Fake Alice',
+      'Fake Bob',
+      'Fake Carol',
+      'Fake Dave',
+    ]);
+
+    const cookies = new Map<string, string>();
+    for (const m of members) {
+      const claim = await claimToken(app, (await mintFor(app, m.id)).token);
+      cookies.set(m.id, extractCookiePair(claim, '__Host-santa_session')!);
+    }
+
+    const aliceCookie = cookies.get(members[0].id)!;
+    const bobCookie = cookies.get(members[1].id)!;
+    const carolCookie = cookies.get(members[2].id)!;
+
+    // Alice adds 2 items
+    const item1 = (
+      (await (
+        await app.fetch('/me/wishlist/items', {
+          method: 'POST',
+          headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ title: 'Ceramic pour-over dripper', url: 'https://example.com/v60', notes: 'White' }),
+        })
+      ).json()) as { item: { id: string } }
+    ).item;
+
+    const item2 = (
+      (await (
+        await app.fetch('/me/wishlist/items', {
+          method: 'POST',
+          headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ title: 'Dark roast coffee beans', url: '', notes: 'Whole bean' }),
+        })
+      ).json()) as { item: { id: string } }
+    ).item;
+
+    // Everyone (even before draw / not Alice's Santa) can see everyone's list on /wishlists
+    const carolDirHtml = await (await app.fetch('/wishlists', { headers: { Cookie: carolCookie } })).text();
+    expect(carolDirHtml).toContain('Fake Alice');
+    expect(carolDirHtml).toContain('2 items');
+    expect(carolDirHtml).toContain('2 open');
+
+    // Alice NEVER sees open/claimed counts for her own list on /wishlists or /wishlists/:aliceId
+    const aliceDirHtml = await (await app.fetch('/wishlists', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceDirHtml).not.toContain('2 open');
+    expect(aliceDirHtml).toContain('Edit on My page');
+
+    // Alice CANNOT claim her own item
+    const selfClaim = await app.fetch(`/api/wishlists/items/${item1.id}/claim`, {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, Accept: 'application/json' },
+    });
+    expect(selfClaim.status).toBe(403);
+
+    // Concurrent claims by Bob and Carol -> exactly one wins (200) and one gets 409
+    const [bobClaim, carolClaim] = await Promise.all([
+      app.fetch(`/api/wishlists/items/${item1.id}/claim`, {
+        method: 'POST',
+        headers: { Cookie: bobCookie, Accept: 'application/json' },
+      }),
+      app.fetch(`/api/wishlists/items/${item1.id}/claim`, {
+        method: 'POST',
+        headers: { Cookie: carolCookie, Accept: 'application/json' },
+      }),
+    ]);
+    expect([bobClaim.status, carolClaim.status].sort()).toEqual([200, 409]);
+
+    const winnerCookie = bobClaim.status === 200 ? bobCookie : carolCookie;
+    const loserCookie = bobClaim.status === 200 ? carolCookie : bobCookie;
+    const winnerName = bobClaim.status === 200 ? 'Fake Bob' : 'Fake Carol';
+
+    // Winner sees "You got this" + Undo
+    const winnerHtml = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: winnerCookie } })
+    ).text();
+    expect(winnerHtml).toContain('You got this');
+    expect(winnerHtml).toContain('Undo');
+
+    // Other shopper sees "Already claimed", NO Undo, and NEVER sees winner's name/ID
+    const loserHtml = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: loserCookie } })
+    ).text();
+    expect(loserHtml).toContain('Already claimed');
+    expect(loserHtml).not.toContain('You got this');
+    expect(loserHtml).not.toContain(winnerName);
+    expect(loserHtml).not.toContain(members[bobClaim.status === 200 ? 1 : 2].id);
+
+    // Loser CANNOT undo winner's claim
+    const stolenUndo = await app.fetch(`/api/wishlists/items/${item1.id}/unclaim`, {
+      method: 'POST',
+      headers: { Cookie: loserCookie, Accept: 'application/json' },
+    });
+    expect(stolenUndo.status).toBe(403);
+
+    // Alice NEVER sees any claimed state on /me or /wishlists/:aliceId
+    const aliceOwnList = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: aliceCookie } })
+    ).text();
+    expect(aliceOwnList).toContain('Ceramic pour-over dripper');
+    expect(aliceOwnList).not.toContain('Already claimed');
+    expect(aliceOwnList).not.toContain('You got this');
+    expect(aliceOwnList).not.toContain('is-claimed');
+
+    // Pin Bob -> Alice and draw; Bob's /api/me/match returns items with claim_state (never claimed_by_member_id)
+    await app.adminApi('/api/admin/pins', {
+      method: 'POST',
+      body: JSON.stringify({ giver_id: members[1].id, recipient_id: members[0].id }),
+    });
+    await app.adminApi('/api/admin/draw', { method: 'POST', body: '{}' });
+
+    const matchRes = await app.fetch('/api/me/match', { headers: { Cookie: bobCookie } });
+    expect(matchRes.status).toBe(200);
+    const matchText = await matchRes.text();
+    expect(matchText).not.toContain('claimed_by_member_id');
+    const matchJson = JSON.parse(matchText) as {
+      drawn: boolean;
+      recipient?: {
+        id: string;
+        items: Array<{ id: string; claim_state: string }>;
+      };
+    };
+    expect(matchJson.drawn).toBe(true);
+    expect(matchJson.recipient?.id).toBe(members[0].id);
+    const i1 = matchJson.recipient?.items.find((x) => x.id === item1.id);
+    const i2 = matchJson.recipient?.items.find((x) => x.id === item2.id);
+    expect(i1?.claim_state).toBe(bobClaim.status === 200 ? 'claimed_by_me' : 'claimed_by_other');
+    expect(i2?.claim_state).toBe('available');
+
+    // Winner can unclaim cleanly, making item1 available again
+    const undoRes = await app.fetch(`/api/wishlists/items/${item1.id}/unclaim`, {
+      method: 'POST',
+      headers: { Cookie: winnerCookie, Accept: 'application/json' },
+    });
+    expect(undoRes.status).toBe(200);
+    expect(await undoRes.json()).toEqual({ ok: true, claim_state: 'available' });
+
+    const afterUndoHtml = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: loserCookie } })
+    ).text();
+    expect(afterUndoHtml).not.toContain('Already claimed');
+  });
+
+  it('scores wishlists privately for the owner only (scaling to budget + using gpt-6.1-terra when configured)', async () => {
+    const { app, members } = await setupWithFakeMembers(['Fake Alice', 'Fake Bob', 'Fake Carol']);
+
+    await app.adminApi('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ budget_text: '$50' }),
+    });
+
+    const aliceCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[0].id)).token),
+      '__Host-santa_session'
+    )!;
+    const bobCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[1].id)).token),
+      '__Host-santa_session'
+    )!;
+
+    // Vague + far-over-budget wishlist should score poorly on heuristic fallback
+    await app.fetch('/me/wishlist/items', {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ title: 'Technology', notes: '' }),
+    });
+    await app.fetch('/me/wishlist/items', {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ title: 'iPad Pro $999', notes: '' }),
+    });
+
+    const poorRes = await app.fetch('/api/me/wishlist-score', {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(poorRes.status).toBe(200);
+    const poorData = (await poorRes.json()) as {
+      ok: boolean;
+      cached: boolean;
+      score: { overall_score: number; tier: string; summary: string; budget_note: string };
+    };
+    expect(poorData.ok).toBe(true);
+    expect(poorData.cached).toBe(false);
+    expect(poorData.score.overall_score).toBeLessThan(60);
+
+    // Repeating without edits returns cached score
+    const cachedRes = await app.fetch('/api/me/wishlist-score', {
+      method: 'POST',
+      headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const cachedData = (await cachedRes.json()) as { cached: boolean };
+    expect(cachedData.cached).toBe(true);
+
+    // When OPENAI_API_KEY is present, calls gpt-6.1-terra via /v1/responses and persists score
+    app.env.OPENAI_API_KEY = 'sk-test-terra-score';
+    let capturedModel = '';
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+      capturedModel = parsedBody.model ?? '';
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            overall_score: 88,
+            tier: 'great',
+            summary: 'TERRA_PRIVATE_SCORE_SUMMARY',
+            specificity_note: 'Concrete gift ideas with sizes included.',
+            budget_note: 'All picks fit comfortably under $50.',
+            tips: ['Add one more snack idea if you want a stocking stuffer.'],
+          }),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const terraRes = await app.fetch('/api/me/wishlist-score', {
+        method: 'POST',
+        headers: { Cookie: aliceCookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      expect(terraRes.status).toBe(200);
+      const terraJson = (await terraRes.json()) as {
+        score: { overall_score: number; tier: string; summary: string; model: string };
+      };
+      expect(capturedModel).toBe('gpt-6.1-terra');
+      expect(terraJson.score.overall_score).toBe(88);
+      expect(terraJson.score.model).toBe('gpt-6.1-terra');
+      expect(terraJson.score.summary).toBe('TERRA_PRIVATE_SCORE_SUMMARY');
+    } finally {
+      globalThis.fetch = origFetch;
+      delete app.env.OPENAI_API_KEY;
+    }
+
+    // Score MUST appear on Alice's own /me, and NEVER anywhere Bob or Admin can see!
+    const aliceMe = await (await app.fetch('/me', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceMe).toContain('TERRA_PRIVATE_SCORE_SUMMARY');
+    expect(aliceMe).toContain('Only visible to you');
+
+    const bobViewingAlice = await (
+      await app.fetch(`/wishlists/${members[0].id}`, { headers: { Cookie: bobCookie } })
+    ).text();
+    expect(bobViewingAlice).not.toContain('TERRA_PRIVATE_SCORE_SUMMARY');
+    expect(bobViewingAlice).not.toContain('88/100');
+
+    const adminWishlists = await (await app.adminApi('/api/admin/wishlists')).text();
+    expect(adminWishlists).not.toContain('TERRA_PRIVATE_SCORE_SUMMARY');
+  });
+
+  it('includes Back navigation on onboarding and lets admin inspect/replace unclaimed wishlists safely', async () => {
+    const { app, members } = await setupWithFakeMembers(['Fake Alice', 'Fake Bob', 'Fake Carol']);
+
+    await app.adminApi(`/api/admin/members/${members[0].id}/preferences`, {
+      method: 'PATCH',
+      body: JSON.stringify({ preferred_lang: 'es' }),
+    });
+
+    const aliceCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[0].id)).token),
+      '__Host-santa_session'
+    )!;
+    const bobCookie = extractCookiePair(
+      await claimToken(app, (await mintFor(app, members[1].id)).token),
+      '__Host-santa_session'
+    )!;
+
+    // English and Spanish onboarding pages both render Back controls on voice, type, and review cards
+    const aliceObHtml = await (await app.fetch('/me/onboarding', { headers: { Cookie: aliceCookie } })).text();
+    expect(aliceObHtml).toContain('id="ob-back-btn"');
+    expect(aliceObHtml).toContain('id="ob-type-back-btn"');
+    expect(aliceObHtml).toContain('id="ob-review-back-btn"');
+    expect(aliceObHtml).toContain('Atrás');
+    expect(aliceObHtml).toContain('Volver a las preguntas');
+
+    // Admin replaces Alice's items cleanly
+    const replaceOk = await app.adminApi(`/api/admin/members/${members[0].id}/wishlist-items`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        items: [
+          { title: 'Chemex filters', url: 'https://example.com/filters', notes: 'Square unbleached' },
+          { title: 'Wool beanie', url: '', notes: 'Forest green' },
+        ],
+      }),
+    });
+    expect(replaceOk.status).toBe(200);
+    const replaceData = (await replaceOk.json()) as { items: Array<{ id: string; title: string }> };
+    expect(replaceData.items.map((i) => i.title)).toEqual(['Chemex filters', 'Wool beanie']);
+
+    // Admin /api/admin/wishlists never leaks claims
+    const adminListRes = await app.adminApi('/api/admin/wishlists');
+    expect(adminListRes.status).toBe(200);
+    const adminListText = await adminListRes.text();
+    expect(adminListText).toContain('Chemex filters');
+    expect(adminListText).not.toContain('claimed_by');
+
+    // Once Bob claims one of Alice's items, admin PUT replace refuses with 409 so Bob's claim isn't wiped
+    await app.fetch(`/api/wishlists/items/${replaceData.items[0].id}/claim`, {
+      method: 'POST',
+      headers: { Cookie: bobCookie, Accept: 'application/json' },
+    });
+    const blockedReplace = await app.adminApi(`/api/admin/members/${members[0].id}/wishlist-items`, {
+      method: 'PUT',
+      body: JSON.stringify({ items: [{ title: 'Something else' }] }),
+    });
+    expect(blockedReplace.status).toBe(409);
+  });
+});

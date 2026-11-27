@@ -1,4 +1,5 @@
 import { getAppConfig } from './config';
+import { parseLegacyWishlistLines } from './data';
 import { firstName } from './http';
 import type { Env, OnboardingLang } from './types';
 
@@ -304,14 +305,30 @@ export async function createLiveVoiceSession(
   }
 }
 
+export interface OnboardingSynthItem {
+  title: string;
+  notes: string;
+}
+
+function formatSynthWishlistText(items: OnboardingSynthItem[]): string {
+  return items
+    .map((item) => `• ${item.title}${item.notes ? ` — ${item.notes}` : ''}`)
+    .join('\n')
+    .slice(0, 6000);
+}
+
 export function buildFallbackProfile(
   answers: Record<string, string>,
   lang: OnboardingLang,
   existingWishlist: string,
   existingNotes: string
-): { wishlist_text: string; notes_text: string } {
-  const wishLines: string[] = [];
-  const noteLines: string[] = [];
+): { items: OnboardingSynthItem[]; wishlist_text: string; notes_text: string } {
+  const existingItems = parseLegacyWishlistLines(existingWishlist).map((i) => ({
+    title: i.title,
+    notes: i.notes,
+  }));
+  const seen = new Set(existingItems.map((i) => i.title.toLowerCase()));
+  const items: OnboardingSynthItem[] = [...existingItems];
 
   const clean = (qid: OnboardingQid) => (answers[qid] ?? '').trim();
   const q1 = clean('q1');
@@ -320,21 +337,33 @@ export function buildFallbackProfile(
   const q4 = clean('q4');
   const q5 = clean('q5');
 
+  const pushWishAnswer = (raw: string) => {
+    if (!raw) return;
+    for (const part of raw.split(/\r?\n|;/)) {
+      const title = part.replace(/^[•\-*]\s+/, '').trim().slice(0, 240);
+      if (!title) continue;
+      const key = title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ title, notes: '' });
+    }
+  };
+
+  pushWishAnswer(q1);
+  pushWishAnswer(q2);
+
+  const noteLines: string[] = [];
   if (lang === 'es') {
-    if (q1) wishLines.push(`• Disfruta últimamente: ${q1}`);
-    if (q2) wishLines.push(`• Le encantaría recibir: ${q2}`);
     if (q3) noteLines.push(`• Antojos, colores o tallas: ${q3}`);
     if (q4) noteLines.push(`• Mejor evitar: ${q4}`);
     if (q5) noteLines.push(`• Estilo de regalo: ${q5}`);
   } else {
-    if (q1) wishLines.push(`• Enjoys lately: ${q1}`);
-    if (q2) wishLines.push(`• Would love to unwrap: ${q2}`);
     if (q3) noteLines.push(`• Treats, colors & sizes: ${q3}`);
     if (q4) noteLines.push(`• Please skip: ${q4}`);
     if (q5) noteLines.push(`• Surprise vs. list: ${q5}`);
   }
 
-  const merge = (existing: string, added: string[]): string => {
+  const mergeNotes = (existing: string, added: string[]): string => {
     const base = existing.trim();
     const fresh = added.filter((line) => !base.includes(line)).join('\n');
     if (!fresh) return base;
@@ -342,14 +371,15 @@ export function buildFallbackProfile(
   };
 
   return {
-    wishlist_text: merge(existingWishlist, wishLines),
-    notes_text: merge(existingNotes, noteLines),
+    items,
+    wishlist_text: formatSynthWishlistText(items),
+    notes_text: mergeNotes(existingNotes, noteLines),
   };
 }
 
 /**
  * Use GPT-6.1 Terra (`/v1/responses` with strict JSON schema) ONCE at the end of onboarding
- * to organize spoken/typed answers into crisp `wishlist_text` and `notes_text`.
+ * to organize spoken/typed answers into discrete wishlist `items` and `notes_text`.
  * Falls back cleanly to deterministic formatting if unconfigured or unreachable.
  */
 export async function synthesizeWishlistWithTerra(
@@ -362,7 +392,12 @@ export async function synthesizeWishlistWithTerra(
     existingWishlist: string;
     existingNotes: string;
   }
-): Promise<{ wishlist_text: string; notes_text: string; used_terra: boolean }> {
+): Promise<{
+  items: OnboardingSynthItem[];
+  wishlist_text: string;
+  notes_text: string;
+  used_terra: boolean;
+}> {
   const fallback = buildFallbackProfile(
     opts.answers,
     opts.lang,
@@ -389,9 +424,9 @@ export async function synthesizeWishlistWithTerra(
   const instructions = [
     `You organize Secret Santa gift preferences for ${short}.`,
     `Write in ${targetLangDesc}. Never invent gift ideas the person did not mention.`,
-    'Preserve any existing wishlist or notes lines unless clearly duplicated.',
-    'Put gift ideas, hobbies, and concrete items into wishlist_text (clean bullet list using "• ").',
-    'Put sizes, favorite colors/treats, items to avoid, and surprise preference into notes_text.',
+    'Preserve any existing wishlist or notes items unless clearly duplicated.',
+    'Put each distinct gift idea, concrete wish, or favorite treat as its own separate entry in `items` with a crisp shoppable `title` and optional `notes` (brand, size, flavor, or context).',
+    'Put general sizes, favorite colors, items to avoid, and surprise preference into `notes_text`.',
   ].join('\n');
 
   const input = [
@@ -422,10 +457,21 @@ export async function synthesizeWishlistWithTerra(
             schema: {
               type: 'object',
               properties: {
-                wishlist_text: { type: 'string' },
+                items: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      notes: { type: 'string' },
+                    },
+                    required: ['title', 'notes'],
+                    additionalProperties: false,
+                  },
+                },
                 notes_text: { type: 'string' },
               },
-              required: ['wishlist_text', 'notes_text'],
+              required: ['items', 'notes_text'],
               additionalProperties: false,
             },
           },
@@ -455,13 +501,27 @@ export async function synthesizeWishlistWithTerra(
       return { ...fallback, used_terra: false };
     }
 
-    const parsed = JSON.parse(rawOutput) as { wishlist_text?: unknown; notes_text?: unknown };
-    if (typeof parsed.wishlist_text !== 'string' || typeof parsed.notes_text !== 'string') {
+    const parsed = JSON.parse(rawOutput) as { items?: unknown; notes_text?: unknown };
+    if (!Array.isArray(parsed.items) || typeof parsed.notes_text !== 'string') {
       return { ...fallback, used_terra: false };
     }
 
+    const cleanItems: OnboardingSynthItem[] = parsed.items
+      .filter(
+        (entry): entry is { title: string; notes?: string } =>
+          Boolean(entry) &&
+          typeof (entry as { title?: unknown }).title === 'string' &&
+          (entry as { title: string }).title.trim().length > 0
+      )
+      .map((entry) => ({
+        title: entry.title.trim().slice(0, 240),
+        notes: typeof entry.notes === 'string' ? entry.notes.trim().slice(0, 400) : '',
+      }))
+      .slice(0, 50);
+
     return {
-      wishlist_text: parsed.wishlist_text.trim().slice(0, 6000),
+      items: cleanItems,
+      wishlist_text: formatSynthWishlistText(cleanItems),
       notes_text: parsed.notes_text.trim().slice(0, 4000),
       used_terra: true,
     };

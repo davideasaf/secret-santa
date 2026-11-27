@@ -1,4 +1,5 @@
 import { escapeHtml, firstName } from '../http';
+import type { OnboardingLang } from '../types';
 
 export const STAR_8_SVG = `<svg class="star-mark" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
   <path d="M12 1.5 L13.8 9.2 L20.5 4.5 L15.2 10.8 L22.5 12 L15.2 13.2 L20.5 19.5 L13.8 14.8 L12 22.5 L10.2 14.8 L3.5 19.5 L8.8 13.2 L1.5 12 L8.8 10.8 L3.5 4.5 L10.2 9.2 Z" fill="currentColor"/>
@@ -74,14 +75,14 @@ export function renderDocument(opts: LayoutOptions): string {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..600&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap">
-<link rel="stylesheet" href="/app.css?v=20261127i">
+<link rel="stylesheet" href="/app.css?v=20261127j">
 </head>
 <body${bodyAttrs.length ? ' ' + bodyAttrs.join(' ') : ''}>
   <main class="${escapeHtml(pageClass)}">
     <div class="stationery-ornament" aria-hidden="true"></div>
     ${opts.content}
   </main>
-  <script src="/app.js?v=20261127i" defer></script>
+  <script src="/app.js?v=20261127j" defer></script>
 </body>
 </html>`;
 }
@@ -89,26 +90,40 @@ export function renderDocument(opts: LayoutOptions): string {
 export function renderMemberHeader(
   memberName: string,
   leftLink?: { href: string; label: string },
-  appTitle?: string
+  appTitle?: string,
+  opts?: { lang?: OnboardingLang; activeNav?: 'me' | 'wishlists' }
 ): string {
   const short = escapeHtml(firstName(memberName));
   const title = escapeHtml(appTitle?.trim() || 'Secret Santa');
+  const isEs = opts?.lang === 'es';
   const left = leftLink
     ? `<a class="wordmark" href="${escapeHtml(leftLink.href)}">${escapeHtml(leftLink.label)}</a>`
     : `<a class="wordmark" href="/me"><span class="wordmark-star" aria-hidden="true">${STAR_8_SVG}</span><span>${title}</span></a>`;
 
+  const listsLabel = isEs ? 'Listas' : "Everyone's lists";
+  const myPageLabel = isEs ? 'Mi página' : 'My page';
+  const allListsLabel = isEs ? 'Listas de todos' : "Everyone's wishlists";
+  const signedInLabel = isEs ? `Sesión iniciada como ${short}` : `Signed in as ${short}`;
+  const switchLabel = isEs ? 'Cambiar persona' : 'Switch person';
+  const logoutLabel = isEs ? 'Cerrar sesión' : 'Log out';
+
   return `<header class="header">
     ${left}
-    <div class="chip-wrap">
-      <button type="button" id="name-chip-btn" class="chip" aria-expanded="false" aria-controls="name-chip-sheet">
-        <span>${short}</span>${CHEVRON_SVG}
-      </button>
-      <div id="name-chip-sheet" class="sheet" hidden>
-        <div class="who">Signed in as ${short}</div>
-        <a class="btn-text small-action" href="/switch">Switch person</a>
-        <form method="post" action="/auth/logout">
-          <button type="submit" class="btn-text danger small-action">Log out</button>
-        </form>
+    <div class="header-right">
+      <a class="nav-pill${opts?.activeNav === 'wishlists' ? ' active' : ''}" href="/wishlists">${listsLabel}</a>
+      <div class="chip-wrap">
+        <button type="button" id="name-chip-btn" class="chip" aria-expanded="false" aria-controls="name-chip-sheet">
+          <span>${short}</span>${CHEVRON_SVG}
+        </button>
+        <div id="name-chip-sheet" class="sheet" hidden>
+          <div class="who">${signedInLabel}</div>
+          <a class="btn-text small-action" href="/me">${myPageLabel}</a>
+          <a class="btn-text small-action" href="/wishlists">${allListsLabel}</a>
+          <a class="btn-text small-action" href="/switch">${switchLabel}</a>
+          <form method="post" action="/auth/logout">
+            <button type="submit" class="btn-text danger small-action">${logoutLabel}</button>
+          </form>
+        </div>
       </div>
     </div>
   </header>`;

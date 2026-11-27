@@ -911,9 +911,86 @@ details.inline-disclosure.danger > summary { color: var(--berry); }
   .wax-mic-btn.listening { animation: none; }
 }
 
+/* ---- Navigation pill, shared wishlists, claiming & private score ---- */
+.header-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.nav-pill {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px;
+  border-radius: 999px; font: 700 var(--text-admin-small) / 1 var(--font-text);
+  text-decoration: none; color: var(--spruce);
+  background: transparent; border: 1px solid var(--hairline); white-space: nowrap;
+}
+.nav-pill:hover, .nav-pill.active { background: var(--sage); border-color: rgba(31, 74, 59, 0.3); }
+.btn-compact { width: auto; min-height: 44px; padding: 8px 14px; font-size: var(--text-small); }
+.inline-link { color: var(--spruce-mid); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.browse-callout-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.browse-callout-row p { margin: 4px 0 0; }
+
+.wishlist-list { list-style: none; margin: 0; padding: 0; }
+.wishlist-item { padding: 14px 0; border-bottom: 1px solid var(--hairline); }
+.wishlist-item:last-child { border-bottom: 0; }
+.wishlist-empty-item { padding: 10px 0; }
+.wishlist-item-display { display: flex; flex-wrap: wrap; gap: 10px var(--space-3); align-items: flex-start; justify-content: space-between; }
+.wishlist-item-main { flex: 1 1 200px; min-width: 0; }
+.wishlist-item-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.item-title { font-weight: 700; color: var(--spruce); overflow-wrap: anywhere; }
+.wishlist-item.is-claimed .item-title { text-decoration: line-through; color: var(--ink-soft); }
+.wishlist-item.is-claimed .item-notes { color: var(--ink-soft); opacity: 0.85; }
+.item-link {
+  display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px;
+  background: var(--linen); border: 1px solid var(--brass-soft);
+  color: var(--brass-ink); font-size: var(--text-admin-small); font-weight: 700; text-decoration: none;
+}
+.item-link:hover { background: var(--sage); color: var(--spruce); }
+.item-notes { margin: 4px 0 0; font-size: var(--text-small); color: var(--ink-soft); overflow-wrap: anywhere; }
+.wishlist-item-actions, .item-claim-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
+.item-edit-form { padding: var(--space-3); background: var(--linen); border-radius: var(--radius-sm); border: 1px solid var(--hairline); }
+.add-item-box { padding: var(--space-4); background: var(--paper); border: 1px dashed var(--brass-soft); border-radius: var(--radius-md); }
+
+.claim-badge {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px;
+  border-radius: 999px; font-size: var(--text-admin-small); font-weight: 700;
+}
+.claim-badge.mine { background: var(--sage); color: var(--spruce-mid); border: 1px solid rgba(31, 74, 59, 0.25); }
+.claim-badge.taken { background: var(--linen); color: var(--ink-soft); border: 1px solid var(--hairline); }
+
+.wishlist-dir-grid { display: grid; gap: var(--space-3); grid-template-columns: 1fr; }
+@media (min-width: 560px) { .wishlist-dir-grid { grid-template-columns: 1fr 1fr; } }
+.dir-card {
+  display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-3);
+  padding: var(--space-4); background: var(--paper-bright); border: 1px solid var(--hairline);
+  border-radius: var(--radius-md); text-decoration: none; color: inherit; min-height: 92px;
+  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.dir-card:hover { border-color: var(--brass); transform: translateY(-1px); }
+.dir-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 1.08rem; }
+.dir-you-pill { padding: 2px 8px; border-radius: 999px; background: var(--spruce); color: var(--on-dark); font-size: 0.75rem; font-weight: 700; }
+.dir-card-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+
+.score-card { border-color: var(--brass-soft); background: linear-gradient(180deg, var(--paper-bright) 0%, #FDF8EE 100%); }
+.score-top-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.score-privacy { display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 700; color: var(--ink-soft); }
+.score-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: var(--space-3); }
+.score-badge { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 999px; font-size: var(--text-small); font-weight: 700; }
+.score-badge.tier-great { background: var(--sage); color: var(--spruce-mid); }
+.score-badge.tier-good { background: rgba(198, 150, 58, 0.22); color: var(--brass-ink); }
+.score-badge.tier-needs_work { background: var(--linen); color: var(--brass-ink); border: 1px solid var(--brass-soft); }
+.score-badge.tier-poor { background: var(--crimson-soft); color: var(--crimson-deep); }
+.score-summary { font-weight: 700; color: var(--spruce); }
+.score-tips { margin: var(--space-2) 0 0; padding-left: 1.2rem; font-size: var(--text-small); color: var(--ink-soft); }
+.score-tips li + li { margin-top: 4px; }
+
+.review-items-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.review-item-row {
+  padding: var(--space-3); background: var(--paper); border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: var(--space-2);
+}
+.review-item-row-top { display: flex; gap: 8px; align-items: center; }
+.review-item-row-top input { flex: 1; }
+
 /* ---- Utilities ---- */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .stack > * + * { margin-top: var(--space-4); }
+.mt-2 { margin-top: var(--space-2); }
 .mt-3 { margin-top: var(--space-3); }
 .mt-4 { margin-top: var(--space-4); }
 .mt-5 { margin-top: var(--space-5); }
@@ -994,6 +1071,158 @@ export const APP_JS = `(() => {
     if (liveRegion) liveRegion.textContent = '';
   }
 
+  function sanitizeClientUrl(raw) {
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function urlHostLabel(raw) {
+    try {
+      return new URL(raw).hostname.replace(/^www\\./, '');
+    } catch {
+      return 'Link';
+    }
+  }
+
+  function appendTextWithLinks(parent, text) {
+    if (!text) return;
+    const re = /https?:\\/\\/[^\\s<>()]+/gi;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      }
+      let rawUrl = m[0];
+      let trailing = '';
+      const trailSet = new Set(['.', ',', ';', '!', '?', ')', '}', ']']);
+      while (rawUrl.length > 0 && trailSet.has(rawUrl.slice(-1))) {
+        trailing = rawUrl.slice(-1) + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      const clean = sanitizeClientUrl(rawUrl);
+      if (clean) {
+        const a = document.createElement('a');
+        a.href = clean;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.className = 'inline-link';
+        a.textContent = rawUrl;
+        parent.appendChild(a);
+        if (trailing) parent.appendChild(document.createTextNode(trailing));
+      } else {
+        parent.appendChild(document.createTextNode(m[0]));
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function renderClaimControls(wrap, itemId, targetMemberId, claimState, isEs) {
+    wrap.innerHTML = '';
+    const returnTo = window.location.pathname || '/wishlists/' + encodeURIComponent(targetMemberId || '');
+    if (claimState === 'available') {
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = '/wishlists/' + encodeURIComponent(targetMemberId || '') + '/items/' + encodeURIComponent(itemId) + '/claim';
+      form.className = 'inline-form item-claim-form';
+      form.setAttribute('data-action', 'claim');
+      form.setAttribute('data-item-id', itemId);
+      form.setAttribute('data-member-id', targetMemberId || '');
+      const ret = document.createElement('input');
+      ret.type = 'hidden';
+      ret.name = 'return_to';
+      ret.value = returnTo;
+      const btn = document.createElement('button');
+      btn.type = 'submit';
+      btn.className = 'btn btn-secondary btn-compact';
+      btn.textContent = isEs ? 'Lo tengo' : 'I got this';
+      form.appendChild(ret);
+      form.appendChild(btn);
+      wrap.appendChild(form);
+    } else if (claimState === 'claimed_by_me') {
+      const badge = document.createElement('span');
+      badge.className = 'claim-badge mine';
+      badge.textContent = isEs ? 'Ya lo apartaste' : 'You got this';
+      wrap.appendChild(badge);
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = '/wishlists/' + encodeURIComponent(targetMemberId || '') + '/items/' + encodeURIComponent(itemId) + '/unclaim';
+      form.className = 'inline-form item-claim-form';
+      form.setAttribute('data-action', 'unclaim');
+      form.setAttribute('data-item-id', itemId);
+      form.setAttribute('data-member-id', targetMemberId || '');
+      const ret = document.createElement('input');
+      ret.type = 'hidden';
+      ret.name = 'return_to';
+      ret.value = returnTo;
+      const btn = document.createElement('button');
+      btn.type = 'submit';
+      btn.className = 'btn-text small-action';
+      btn.textContent = isEs ? 'Deshacer' : 'Undo';
+      form.appendChild(ret);
+      form.appendChild(btn);
+      wrap.appendChild(form);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'claim-badge taken';
+      badge.textContent = isEs ? 'Ya apartado' : 'Already claimed';
+      wrap.appendChild(badge);
+    }
+  }
+
+  function createShopperItemLi(item, targetMemberId, isEs) {
+    const li = document.createElement('li');
+    li.className = 'wishlist-item' + (item.claim_state !== 'available' ? ' is-claimed' : '');
+    li.setAttribute('data-item-id', item.id);
+    li.setAttribute('data-claim-state', item.claim_state);
+
+    const display = document.createElement('div');
+    display.className = 'wishlist-item-display';
+
+    const main = document.createElement('div');
+    main.className = 'wishlist-item-main';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'wishlist-item-title-row';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'item-title';
+    titleEl.textContent = item.title;
+    titleRow.appendChild(titleEl);
+    const cleanUrl = sanitizeClientUrl(item.url);
+    if (cleanUrl) {
+      const a = document.createElement('a');
+      a.className = 'item-link';
+      a.href = cleanUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = urlHostLabel(cleanUrl) + ' ↗';
+      titleRow.appendChild(a);
+    }
+    main.appendChild(titleRow);
+    if (item.notes && item.notes.trim()) {
+      const notesP = document.createElement('p');
+      notesP.className = 'item-notes';
+      appendTextWithLinks(notesP, item.notes);
+      main.appendChild(notesP);
+    }
+
+    const claimWrap = document.createElement('div');
+    claimWrap.className = 'item-claim-wrap';
+    renderClaimControls(claimWrap, item.id, targetMemberId, item.claim_state, isEs);
+
+    display.appendChild(main);
+    display.appendChild(claimWrap);
+    li.appendChild(display);
+    return li;
+  }
+
   if (tagEl && tagForm && revealBtn && hideBtn && recipientBox && recipientNameEl) {
     let loading = false;
     const isEsTag = tagEl.getAttribute('data-lang') === 'es';
@@ -1022,7 +1251,7 @@ export const APP_JS = `(() => {
           );
           return;
         }
-        const { name, wishlist_text, notes_text } = data.recipient;
+        const { id: recId, name, wishlist_text, notes_text, items } = data.recipient;
         recipientNameEl.textContent = name;
         setTagOpen(true);
         hideBtn.focus();
@@ -1035,7 +1264,8 @@ export const APP_JS = `(() => {
         h2.textContent = isEsTag ? 'Lista de deseos de ' + name : name + "'s wishlist";
         recipientBox.appendChild(h2);
 
-        const hasWishlist = wishlist_text && wishlist_text.trim().length > 0;
+        const recItems = Array.isArray(items) ? items : [];
+        const hasWishlist = recItems.length > 0 || (wishlist_text && wishlist_text.trim().length > 0);
         const hasNotes = notes_text && notes_text.trim().length > 0;
 
         if (!hasWishlist && !hasNotes) {
@@ -1046,21 +1276,40 @@ export const APP_JS = `(() => {
             : name + " hasn't written anything yet. Check back in a few days.";
           recipientBox.appendChild(p);
         } else {
-          if (hasWishlist) {
+          if (recItems.length > 0) {
+            const ul = document.createElement('ul');
+            ul.className = 'wishlist-list mt-3';
+            ul.setAttribute('data-shopper-list', '1');
+            ul.setAttribute('data-lang', isEsTag ? 'es' : 'en');
+            recItems.forEach((item) => ul.appendChild(createShopperItemLi(item, recId || '', isEsTag)));
+            recipientBox.appendChild(ul);
+          } else if (hasWishlist) {
             const p = document.createElement('p');
             p.className = 'recipient-text mt-3';
-            p.textContent = wishlist_text;
+            appendTextWithLinks(p, wishlist_text);
             recipientBox.appendChild(p);
           }
           if (hasNotes) {
             const aboutH = document.createElement('h2');
+            aboutH.className = 'mt-4';
             aboutH.textContent = (isEsTag ? 'Sobre ' : 'About ') + name;
             recipientBox.appendChild(aboutH);
             const p = document.createElement('p');
             p.className = 'recipient-text mt-3';
-            p.textContent = notes_text;
+            appendTextWithLinks(p, notes_text);
             recipientBox.appendChild(p);
           }
+        }
+        if (recId) {
+          const linkWrap = document.createElement('p');
+          linkWrap.className = 'mt-4';
+          const fullA = document.createElement('a');
+          fullA.href = '/wishlists/' + encodeURIComponent(recId);
+          fullA.className = 'btn btn-secondary btn-auto';
+          const shortRec = String(name || '').trim().split(' ')[0] || name;
+          fullA.textContent = isEsTag ? 'Ver lista completa de ' + shortRec : "Open " + shortRec + "'s full list";
+          linkWrap.appendChild(fullA);
+          recipientBox.appendChild(linkWrap);
         }
         recipientBox.hidden = false;
       } catch {
@@ -1093,6 +1342,436 @@ export const APP_JS = `(() => {
     });
   }
 
+  // ---- Spoiler-free AJAX claiming (/wishlists/:id and revealed tag box) ----
+  document.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (!form || !form.classList || !form.classList.contains('item-claim-form')) return;
+    e.preventDefault();
+
+    const action = form.getAttribute('data-action') === 'unclaim' ? 'unclaim' : 'claim';
+    const li = form.closest('[data-item-id]');
+    const itemId = form.getAttribute('data-item-id') || (li ? li.getAttribute('data-item-id') : '');
+    if (!itemId || !li) return;
+
+    const listEl = form.closest('[data-lang]');
+    const isEsClaim = listEl ? listEl.getAttribute('data-lang') === 'es' : false;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+
+    let targetMemberId = form.getAttribute('data-member-id') || '';
+    if (!targetMemberId && form.action) {
+      const m = /\\/wishlists\\/([^/]+)\\/items\\//.exec(form.action);
+      if (m) targetMemberId = decodeURIComponent(m[1]);
+    }
+
+    try {
+      const res = await fetch('/api/wishlists/items/' + encodeURIComponent(itemId) + '/' + action, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 409) {
+        li.classList.add('is-claimed');
+        li.setAttribute('data-claim-state', 'claimed_by_other');
+        const wrap = li.querySelector('.item-claim-wrap');
+        if (wrap) renderClaimControls(wrap, itemId, targetMemberId, 'claimed_by_other', isEsClaim);
+        showToast(isEsClaim ? 'Alguien más ya apartó ese artículo.' : 'Someone already claimed this item.', true);
+        return;
+      }
+
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'claim_failed');
+      }
+
+      const nextState = data.claim_state || (action === 'claim' ? 'claimed_by_me' : 'available');
+      li.classList.toggle('is-claimed', nextState !== 'available');
+      li.setAttribute('data-claim-state', nextState);
+      const wrap = li.querySelector('.item-claim-wrap');
+      if (wrap) renderClaimControls(wrap, itemId, targetMemberId, nextState, isEsClaim);
+      showToast(
+        nextState === 'claimed_by_me'
+          ? isEsClaim ? '¡Apartado!' : 'Crossed off!'
+          : isEsClaim ? 'Desmarcado.' : 'Unmarked.',
+        false
+      );
+    } catch {
+      showToast(
+        isEsClaim ? 'No se pudo actualizar. Intenta otra vez.' : "Couldn't update that item. Try again.",
+        true
+      );
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // ---- Private owner Wishlist Quality Score (/me) ----
+  const scoreCard = document.getElementById('wishlist-score-card');
+  const scoreBody = document.getElementById('score-card-body');
+  const refreshScoreBtn = document.getElementById('refresh-score-btn');
+  let scoreTimer = null;
+
+  function renderScoreIntoDom(score, isEsScore) {
+    if (!scoreCard || !scoreBody) return;
+    if (!score) {
+      scoreCard.hidden = true;
+      scoreCard.setAttribute('data-has-content', '0');
+      return;
+    }
+    scoreCard.hidden = false;
+    scoreCard.setAttribute('data-has-content', '1');
+    scoreCard.setAttribute('data-score-stale', '0');
+    scoreBody.innerHTML = '';
+
+    const tierText = isEsScore
+      ? score.tier === 'great' ? 'Excelente' : score.tier === 'good' ? 'Bien' : score.tier === 'needs_work' ? 'Puede mejorar' : 'Necesita detalle'
+      : score.tier === 'great' ? 'Great' : score.tier === 'good' ? 'Good' : score.tier === 'needs_work' ? 'Needs detail' : 'Tough to shop';
+
+    const head = document.createElement('div');
+    head.className = 'score-head';
+    const badge = document.createElement('span');
+    badge.className = 'score-badge tier-' + score.tier;
+    badge.textContent = score.overall_score + '/100 · ' + tierText;
+    head.appendChild(badge);
+    scoreBody.appendChild(head);
+
+    const summaryP = document.createElement('p');
+    summaryP.className = 'score-summary mt-3';
+    summaryP.textContent = score.summary;
+    scoreBody.appendChild(summaryP);
+
+    if (score.specificity_note) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      const strong = document.createElement('strong');
+      strong.textContent = isEsScore ? 'Detalle: ' : 'Clarity: ';
+      p.appendChild(strong);
+      p.appendChild(document.createTextNode(score.specificity_note));
+      scoreBody.appendChild(p);
+    }
+    if (score.budget_note) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      const strong = document.createElement('strong');
+      strong.textContent = isEsScore ? 'Presupuesto: ' : 'Budget fit: ';
+      p.appendChild(strong);
+      p.appendChild(document.createTextNode(score.budget_note));
+      scoreBody.appendChild(p);
+    }
+    if (Array.isArray(score.tips) && score.tips.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'score-tips';
+      score.tips.forEach((tip) => {
+        const li = document.createElement('li');
+        li.textContent = tip;
+        ul.appendChild(li);
+      });
+      scoreBody.appendChild(ul);
+    }
+  }
+
+  async function refreshQualityScore(force) {
+    if (!scoreCard || !scoreBody) return;
+    const isEsScore = scoreCard.getAttribute('data-lang') === 'es';
+    if (refreshScoreBtn) {
+      refreshScoreBtn.disabled = true;
+      refreshScoreBtn.textContent = isEsScore ? 'Revisando…' : 'Checking…';
+    }
+    try {
+      const res = await fetch('/api/me/wishlist-score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ force: Boolean(force) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        renderScoreIntoDom(data.score, isEsScore);
+      }
+    } catch {
+      // Non-fatal: keep previous cached score visible
+    } finally {
+      if (refreshScoreBtn) {
+        refreshScoreBtn.disabled = false;
+        refreshScoreBtn.textContent = isEsScore ? 'Actualizar' : 'Refresh';
+      }
+    }
+  }
+
+  function scheduleScoreRefresh(force) {
+    if (!scoreCard) return;
+    scoreCard.hidden = false;
+    scoreCard.setAttribute('data-has-content', '1');
+    if (scoreTimer) clearTimeout(scoreTimer);
+    scoreTimer = setTimeout(() => refreshQualityScore(force), 350);
+  }
+
+  if (scoreCard) {
+    if (refreshScoreBtn) {
+      refreshScoreBtn.addEventListener('click', () => refreshQualityScore(true));
+    }
+    if (
+      scoreCard.getAttribute('data-has-content') === '1' &&
+      scoreCard.getAttribute('data-score-stale') === '1'
+    ) {
+      refreshQualityScore(false);
+    }
+  }
+
+  // ---- Owner individual wishlist items CRUD (/me) ----
+  const myItemsList = document.getElementById('my-wishlist-items');
+  const addItemForm = document.getElementById('add-item-form');
+
+  function createOwnerItemLi(item, isEsList) {
+    const li = document.createElement('li');
+    li.className = 'wishlist-item';
+    li.setAttribute('data-item-id', item.id);
+
+    const display = document.createElement('div');
+    display.className = 'wishlist-item-display';
+    const main = document.createElement('div');
+    main.className = 'wishlist-item-main';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'wishlist-item-title-row';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'item-title';
+    titleSpan.textContent = item.title;
+    titleRow.appendChild(titleSpan);
+    const cleanUrl = sanitizeClientUrl(item.url);
+    if (cleanUrl) {
+      const a = document.createElement('a');
+      a.className = 'item-link';
+      a.href = cleanUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = urlHostLabel(cleanUrl) + ' ↗';
+      titleRow.appendChild(a);
+    }
+    main.appendChild(titleRow);
+    if (item.notes && item.notes.trim()) {
+      const p = document.createElement('p');
+      p.className = 'item-notes';
+      appendTextWithLinks(p, item.notes);
+      main.appendChild(p);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'wishlist-item-actions';
+    const editToggle = document.createElement('button');
+    editToggle.type = 'button';
+    editToggle.className = 'btn-text small-action item-edit-toggle';
+    editToggle.textContent = isEsList ? 'Editar' : 'Edit';
+
+    const delForm = document.createElement('form');
+    delForm.method = 'post';
+    delForm.action = '/me/wishlist/items/' + encodeURIComponent(item.id) + '/delete';
+    delForm.className = 'inline-form item-delete-form';
+    const delBtn = document.createElement('button');
+    delBtn.type = 'submit';
+    delBtn.className = 'btn-text danger small-action';
+    delBtn.textContent = isEsList ? 'Quitar' : 'Remove';
+    delForm.appendChild(delBtn);
+
+    actions.appendChild(editToggle);
+    actions.appendChild(delForm);
+    display.appendChild(main);
+    display.appendChild(actions);
+
+    const editForm = document.createElement('form');
+    editForm.method = 'post';
+    editForm.action = '/me/wishlist/items/' + encodeURIComponent(item.id) + '/edit';
+    editForm.className = 'item-edit-form mt-3';
+    editForm.hidden = true;
+
+    const fTitle = document.createElement('div');
+    fTitle.className = 'field';
+    const lTitle = document.createElement('label');
+    lTitle.textContent = isEsList ? 'Idea de regalo' : 'Gift idea';
+    const iTitle = document.createElement('input');
+    iTitle.type = 'text';
+    iTitle.name = 'title';
+    iTitle.maxLength = 240;
+    iTitle.required = true;
+    iTitle.value = item.title;
+    fTitle.appendChild(lTitle);
+    fTitle.appendChild(iTitle);
+
+    const fUrl = document.createElement('div');
+    fUrl.className = 'field mt-3';
+    const lUrl = document.createElement('label');
+    lUrl.textContent = isEsList ? 'Enlace (opcional)' : 'Link (optional)';
+    const iUrl = document.createElement('input');
+    iUrl.type = 'url';
+    iUrl.name = 'url';
+    iUrl.maxLength = 500;
+    iUrl.placeholder = 'https://…';
+    iUrl.value = item.url || '';
+    fUrl.appendChild(lUrl);
+    fUrl.appendChild(iUrl);
+
+    const fNotes = document.createElement('div');
+    fNotes.className = 'field mt-3';
+    const lNotes = document.createElement('label');
+    lNotes.textContent = isEsList ? 'Detalle o talla (opcional)' : 'Note or size (optional)';
+    const iNotes = document.createElement('input');
+    iNotes.type = 'text';
+    iNotes.name = 'notes';
+    iNotes.maxLength = 400;
+    iNotes.value = item.notes || '';
+    fNotes.appendChild(lNotes);
+    fNotes.appendChild(iNotes);
+
+    const cardActions = document.createElement('div');
+    cardActions.className = 'card-actions mt-3';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'btn btn-secondary btn-compact';
+    saveBtn.textContent = isEsList ? 'Guardar' : 'Save';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn-text small-action item-edit-cancel';
+    cancelBtn.textContent = isEsList ? 'Cancelar' : 'Cancel';
+    cardActions.appendChild(saveBtn);
+    cardActions.appendChild(cancelBtn);
+
+    editForm.appendChild(fTitle);
+    editForm.appendChild(fUrl);
+    editForm.appendChild(fNotes);
+    editForm.appendChild(cardActions);
+
+    li.appendChild(display);
+    li.appendChild(editForm);
+    return li;
+  }
+
+  if (addItemForm && myItemsList) {
+    const isEsAdd = addItemForm.getAttribute('data-lang') === 'es';
+    addItemForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const titleInput = document.getElementById('new-item-title');
+      const urlInput = document.getElementById('new-item-url');
+      const notesInput = document.getElementById('new-item-notes');
+      const addBtn = document.getElementById('add-item-btn');
+      const errBox = document.getElementById('add-item-error');
+      const title = titleInput ? titleInput.value.trim() : '';
+      if (!title) return;
+
+      if (errBox) errBox.hidden = true;
+      if (addBtn) addBtn.disabled = true;
+      try {
+        const res = await fetch('/me/wishlist/items', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            title,
+            url: urlInput ? urlInput.value.trim() : '',
+            notes: notesInput ? notesInput.value.trim() : '',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok || !data.item) {
+          throw new Error(data.error || 'add_failed');
+        }
+        const emptyRow = myItemsList.querySelector('.wishlist-empty-item');
+        if (emptyRow) emptyRow.remove();
+        myItemsList.appendChild(createOwnerItemLi(data.item, isEsAdd));
+        if (titleInput) titleInput.value = '';
+        if (urlInput) urlInput.value = '';
+        if (notesInput) notesInput.value = '';
+        showToast(isEsAdd ? 'Agregado.' : 'Added.', false);
+        scheduleScoreRefresh(false);
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err instanceof Error && err.message ? err.message : (isEsAdd ? 'No se pudo agregar.' : "Couldn't add item.");
+          errBox.hidden = false;
+        }
+      } finally {
+        if (addBtn) addBtn.disabled = false;
+      }
+    });
+  }
+
+  if (myItemsList) {
+    const isEsList = myItemsList.getAttribute('data-lang') === 'es';
+    myItemsList.addEventListener('click', (e) => {
+      const target = e.target;
+      if (!target || !target.classList) return;
+      const li = target.closest('[data-item-id]');
+      if (!li) return;
+      const editForm = li.querySelector('.item-edit-form');
+      if (target.classList.contains('item-edit-toggle') && editForm) {
+        editForm.hidden = !editForm.hidden;
+      } else if (target.classList.contains('item-edit-cancel') && editForm) {
+        editForm.hidden = true;
+      }
+    });
+
+    myItemsList.addEventListener('submit', async (e) => {
+      const form = e.target;
+      if (!form || !form.classList) return;
+      const li = form.closest('[data-item-id]');
+      const itemId = li ? li.getAttribute('data-item-id') : '';
+      if (!li || !itemId) return;
+
+      if (form.classList.contains('item-delete-form')) {
+        e.preventDefault();
+        const btn = form.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch('/me/wishlist/items/' + encodeURIComponent(itemId), {
+            method: 'DELETE',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+          });
+          if (!res.ok) throw new Error('del_failed');
+          li.remove();
+          if (myItemsList.querySelectorAll('[data-item-id]').length === 0) {
+            const emptyLi = document.createElement('li');
+            emptyLi.className = 'wishlist-empty-item empty';
+            emptyLi.textContent = isEsList ? 'Todavía no agregas ideas individuales.' : 'No wishlist items added yet.';
+            myItemsList.appendChild(emptyLi);
+          }
+          showToast(isEsList ? 'Eliminado.' : 'Removed.', false);
+          scheduleScoreRefresh(false);
+        } catch {
+          showToast(isEsList ? 'No se pudo quitar.' : "Couldn't remove item.", true);
+          if (btn) btn.disabled = false;
+        }
+      } else if (form.classList.contains('item-edit-form')) {
+        e.preventDefault();
+        const titleInput = form.querySelector('input[name="title"]');
+        const urlInput = form.querySelector('input[name="url"]');
+        const notesInput = form.querySelector('input[name="notes"]');
+        const btn = form.querySelector('button[type="submit"]');
+        const title = titleInput ? titleInput.value.trim() : '';
+        if (!title) return;
+        if (btn) btn.disabled = true;
+        try {
+          const res = await fetch('/me/wishlist/items/' + encodeURIComponent(itemId), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              title,
+              url: urlInput ? urlInput.value.trim() : '',
+              notes: notesInput ? notesInput.value.trim() : '',
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok || !data.item) throw new Error('edit_failed');
+          const nextLi = createOwnerItemLi(data.item, isEsList);
+          li.replaceWith(nextLi);
+          showToast(isEsList ? 'Guardado.' : 'Saved.', false);
+          scheduleScoreRefresh(false);
+        } catch {
+          showToast(isEsList ? 'No se pudo guardar.' : "Couldn't save changes.", true);
+          if (btn) btn.disabled = false;
+        }
+      }
+    });
+  }
+
   // ---- Wishlist AJAX save (/me) ----
   const wishlistForm = document.getElementById('wishlist-form');
   if (wishlistForm) {
@@ -1110,11 +1789,11 @@ export const APP_JS = `(() => {
       if (errorBox) errorBox.hidden = true;
 
       try {
-        const formData = new FormData(wishlistForm);
+        const notesEl = document.getElementById('notes-text');
         const res = await fetch('/me/wishlist', {
           method: 'POST',
-          headers: { Accept: 'application/json' },
-          body: formData,
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ notes_text: notesEl ? notesEl.value : '' }),
           credentials: 'same-origin',
         });
         const data = await res.json().catch(() => ({}));
@@ -1126,6 +1805,7 @@ export const APP_JS = `(() => {
           savedNote.hidden = false;
         }
         showToast(isEsWishlist ? 'Guardado.' : 'Saved.', false);
+        scheduleScoreRefresh(false);
       } catch {
         const errMsg = isEsWishlist
           ? 'No se pudo guardar. Revisa tu conexión e intenta otra vez.'
@@ -1374,6 +2054,7 @@ export const APP_JS = `(() => {
         listening: 'Listening…',
         speaking: 'Speaking…',
         done: 'Done',
+        back: 'Back',
         bail: 'Type this one',
         skip: 'Skip',
         next: 'Next',
@@ -1385,8 +2066,13 @@ export const APP_JS = `(() => {
         reviewTitle: 'Your wishlist',
         reviewLead: 'Take a quick look and tweak anything before saving it for your Santa.',
         wishLabel: 'Wishlist ideas',
+        addItem: '+ Add another item',
+        removeItem: 'Remove',
+        itemPlaceholder: 'Gift idea…',
+        itemNotePlaceholder: 'Size, color, or note (optional)…',
         notesLabel: 'About you (sizes, favorites, skip)',
         saveFinal: 'Looks right — save my wishlist',
+        backQuestions: 'Back to questions',
         organizing: 'Organizing your ideas…',
         saving: 'Saving…',
         restart: 'Start over',
@@ -1403,6 +2089,7 @@ export const APP_JS = `(() => {
         listening: 'Escuchando…',
         speaking: 'Hablando…',
         done: 'Listo',
+        back: 'Atrás',
         bail: 'Escribir esta',
         skip: 'Saltar',
         next: 'Siguiente',
@@ -1414,8 +2101,13 @@ export const APP_JS = `(() => {
         reviewTitle: 'Tu lista de deseos',
         reviewLead: 'Revísala y cámbiale lo que quieras antes de guardarla para tu Santa.',
         wishLabel: 'Ideas de regalo',
+        addItem: '+ Agregar otra idea',
+        removeItem: 'Quitar',
+        itemPlaceholder: 'Idea de regalo…',
+        itemNotePlaceholder: 'Talla, color o detalle (opcional)…',
         notesLabel: 'Sobre ti (tallas, colores, evitar)',
         saveFinal: 'Se ve bien — guardar mi lista',
+        backQuestions: 'Volver a las preguntas',
         organizing: 'Organizando tus ideas…',
         saving: 'Guardando…',
         restart: 'Empezar de nuevo',
@@ -1482,8 +2174,16 @@ export const APP_JS = `(() => {
       if (el('ob-prompt')) el('ob-prompt').textContent = q.prompt;
       if (textInput) textInput.placeholder = q.placeholder;
       if (el('ob-done-btn')) el('ob-done-btn').textContent = c.done;
+      if (el('ob-back-btn')) {
+        el('ob-back-btn').textContent = c.back;
+        el('ob-back-btn').hidden = qIdx === 0;
+      }
       if (el('ob-bail-btn')) el('ob-bail-btn').textContent = c.bail;
       if (el('ob-skip-btn')) el('ob-skip-btn').textContent = c.skip;
+      if (el('ob-type-back-btn')) {
+        el('ob-type-back-btn').textContent = c.back;
+        el('ob-type-back-btn').hidden = qIdx === 0;
+      }
       if (el('ob-type-next-btn')) el('ob-type-next-btn').textContent = qIdx === 4 ? c.finish : c.next;
       if (el('ob-type-skip-btn')) el('ob-type-skip-btn').textContent = c.skip;
       if (el('ob-back-voice-btn')) el('ob-back-voice-btn').textContent = c.backVoice;
@@ -1491,8 +2191,10 @@ export const APP_JS = `(() => {
       if (el('ob-review-title')) el('ob-review-title').textContent = c.reviewTitle;
       if (el('ob-review-lead')) el('ob-review-lead').textContent = c.reviewLead;
       if (el('ob-review-wish-label')) el('ob-review-wish-label').textContent = c.wishLabel;
+      if (el('ob-add-review-item-btn')) el('ob-add-review-item-btn').textContent = c.addItem;
       if (el('ob-review-notes-label')) el('ob-review-notes-label').textContent = c.notesLabel;
       if (el('ob-save-final-btn')) el('ob-save-final-btn').textContent = c.saveFinal;
+      if (el('ob-review-back-btn')) el('ob-review-back-btn').textContent = c.backQuestions;
       if (el('ob-restart-btn')) el('ob-restart-btn').textContent = c.restart;
 
       const dots = document.querySelectorAll('#ob-dots .progress-dot');
@@ -1550,6 +2252,77 @@ export const APP_JS = `(() => {
       } catch { /* non-fatal; keep in memory */ }
     }
 
+    function appendReviewItemRow(item) {
+      const list = el('ob-review-items-list');
+      if (!list) return;
+      const c = COPY[lang];
+      const row = document.createElement('div');
+      row.className = 'review-item-row';
+
+      const top = document.createElement('div');
+      top.className = 'review-item-row-top';
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.className = 'ob-review-item-title';
+      titleInput.maxLength = 240;
+      titleInput.placeholder = c.itemPlaceholder;
+      titleInput.value = (item && item.title) || '';
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn-text danger small-action';
+      rmBtn.textContent = c.removeItem;
+      rmBtn.addEventListener('click', () => row.remove());
+
+      top.appendChild(titleInput);
+      top.appendChild(rmBtn);
+
+      const notesInput = document.createElement('input');
+      notesInput.type = 'text';
+      notesInput.className = 'ob-review-item-notes';
+      notesInput.maxLength = 400;
+      notesInput.placeholder = c.itemNotePlaceholder;
+      notesInput.value = (item && item.notes) || '';
+
+      row.appendChild(top);
+      row.appendChild(notesInput);
+      list.appendChild(row);
+      return titleInput;
+    }
+
+    function renderReviewItems(items, fallbackText) {
+      const list = el('ob-review-items-list');
+      if (!list) return;
+      list.innerHTML = '';
+      let rows = Array.isArray(items) && items.length > 0 ? items : [];
+      if (rows.length === 0 && fallbackText) {
+        rows = fallbackText
+          .split(/\\r?\\n/)
+          .map((l) => l.replace(/^[•\\-*]\\s+/, '').trim())
+          .filter(Boolean)
+          .map((title) => ({ title, notes: '' }));
+      }
+      if (rows.length === 0) {
+        appendReviewItemRow({ title: '', notes: '' });
+      } else {
+        rows.forEach((it) => appendReviewItemRow(it));
+      }
+    }
+
+    function collectReviewItems() {
+      const list = el('ob-review-items-list');
+      if (!list) return [];
+      const items = [];
+      list.querySelectorAll('.review-item-row').forEach((row) => {
+        const titleEl = row.querySelector('.ob-review-item-title');
+        const notesEl = row.querySelector('.ob-review-item-notes');
+        const title = titleEl ? titleEl.value.trim() : '';
+        const notes = notesEl ? notesEl.value.trim() : '';
+        if (title) items.push({ title, notes });
+      });
+      return items;
+    }
+
     async function goReview() {
       stopVoice();
       showCard('review');
@@ -1571,12 +2344,44 @@ export const APP_JS = `(() => {
         if (res.ok && data.ok) {
           if (wishBox) wishBox.value = data.wishlist_text || '';
           if (notesBox) notesBox.value = data.notes_text || '';
+          renderReviewItems(data.items, data.wishlist_text || '');
         }
       } finally {
         if (saveBtn) {
           saveBtn.disabled = false;
           saveBtn.textContent = COPY[lang].saveFinal;
         }
+      }
+    }
+
+    async function goBackQuestion() {
+      if (qIdx <= 0) return;
+      const curQid = QIDS[qIdx];
+      const draft = mode === 'voice'
+        ? currentTranscript.trim()
+        : (textInput ? textInput.value.trim() : '');
+      if (draft !== (answers[curQid] || '')) {
+        await persistAnswer(curQid, draft);
+      }
+      qIdx -= 1;
+      const prevQid = QIDS[qIdx];
+      currentTranscript = answers[prevQid] || '';
+      if (transcriptEl) transcriptEl.textContent = currentTranscript;
+      try { sessionStorage.setItem('santa_ob_qid', prevQid); } catch { /* ignore */ }
+      applyCopy();
+      if (mode === 'type' && textInput) {
+        textInput.value = answers[prevQid] || '';
+        textInput.focus();
+      }
+      if (mode === 'voice' && dc && dc.readyState === 'open') {
+        const prevQ = getQuestions()[qIdx];
+        dc.send(JSON.stringify({
+          type: 'session.commentary.append',
+          delegation_id: null,
+          content: (lang === 'es'
+            ? 'La persona regresó a la pregunta anterior. Haz la pregunta ' + prevQ.qid + ' en voz alta: '
+            : 'The user went back to the previous question. Warmly ask question ' + prevQ.qid + ' aloud: ') + prevQ.prompt,
+        }));
       }
     }
 
@@ -1788,6 +2593,9 @@ export const APP_JS = `(() => {
     const doneBtn = el('ob-done-btn');
     if (doneBtn) doneBtn.addEventListener('click', () => advanceQuestion(currentTranscript.trim()));
 
+    const backBtn = el('ob-back-btn');
+    if (backBtn) backBtn.addEventListener('click', () => goBackQuestion());
+
     const bailBtn = el('ob-bail-btn');
     if (bailBtn) {
       bailBtn.addEventListener('click', () => {
@@ -1798,6 +2606,9 @@ export const APP_JS = `(() => {
 
     const skipBtn = el('ob-skip-btn');
     if (skipBtn) skipBtn.addEventListener('click', () => advanceQuestion(''));
+
+    const typeBackBtn = el('ob-type-back-btn');
+    if (typeBackBtn) typeBackBtn.addEventListener('click', () => goBackQuestion());
 
     const typeNextBtn = el('ob-type-next-btn');
     if (typeNextBtn) {
@@ -1812,6 +2623,23 @@ export const APP_JS = `(() => {
     const backVoiceBtn = el('ob-back-voice-btn');
     if (backVoiceBtn) backVoiceBtn.addEventListener('click', () => startVoiceSession());
 
+    const addReviewItemBtn = el('ob-add-review-item-btn');
+    if (addReviewItemBtn) {
+      addReviewItemBtn.addEventListener('click', () => {
+        const inp = appendReviewItemRow({ title: '', notes: '' });
+        if (inp) inp.focus();
+      });
+    }
+
+    const reviewBackBtn = el('ob-review-back-btn');
+    if (reviewBackBtn) {
+      reviewBackBtn.addEventListener('click', () => {
+        qIdx = QIDS.length - 1;
+        currentTranscript = answers[QIDS[qIdx]] || '';
+        showCard('type');
+      });
+    }
+
     const saveFinalBtn = el('ob-save-final-btn');
     if (saveFinalBtn) {
       saveFinalBtn.addEventListener('click', async () => {
@@ -1820,12 +2648,15 @@ export const APP_JS = `(() => {
         saveFinalBtn.disabled = true;
         saveFinalBtn.textContent = COPY[lang].saving;
         try {
+          const items = collectReviewItems();
+          const wishText = items.map((i) => '• ' + i.title + (i.notes ? ' — ' + i.notes : '')).join('\\n');
           const res = await fetch('/api/me/onboarding/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify({
-              wishlist_text: el('ob-review-wishlist') ? el('ob-review-wishlist').value : '',
+              items,
+              wishlist_text: wishText || (el('ob-review-wishlist') ? el('ob-review-wishlist').value : ''),
               notes_text: el('ob-review-notes') ? el('ob-review-notes').value : '',
             }),
           });

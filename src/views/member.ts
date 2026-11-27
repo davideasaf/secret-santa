@@ -1,7 +1,15 @@
 import { type AppConfig, DEFAULT_APP_CONFIG } from '../config';
-import { escapeHtml, firstName, formatDateLong } from '../http';
+import { escapeHtml, firstName, formatDateLong, renderTextWithLinksHtml } from '../http';
 import { getOnboardingQuestions } from '../onboarding';
-import type { ChatTurn, OnboardingLang, SettingsRow } from '../types';
+import type {
+  ChatTurn,
+  OnboardingLang,
+  SettingsRow,
+  WishlistDirectoryEntry,
+  WishlistItemOwnerView,
+  WishlistItemShopperView,
+  WishlistQualityScore,
+} from '../types';
 import {
   DECORATIVE_TAG_SVG,
   HOLIDAY_GARLAND_SVG,
@@ -225,6 +233,176 @@ export function renderSwitchPage(
   });
 }
 
+const LOCK_ICON_SVG = `<svg class="meta-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <path d="M8 11 V7 A4 4 0 0 1 16 7 V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+</svg>`;
+
+function formatUrlHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return 'Link';
+  }
+}
+
+function renderOwnerItemRow(item: WishlistItemOwnerView, isEs: boolean): string {
+  const idEsc = escapeHtml(item.id);
+  const titleEsc = escapeHtml(item.title);
+  const urlEsc = escapeHtml(item.url);
+  const notesEsc = escapeHtml(item.notes);
+  const linkBadge = item.url
+    ? `<a class="item-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
+    : '';
+  const notesHtml = item.notes
+    ? `<p class="item-notes">${renderTextWithLinksHtml(item.notes)}</p>`
+    : '';
+
+  return `<li class="wishlist-item" data-item-id="${idEsc}">
+    <div class="wishlist-item-display">
+      <div class="wishlist-item-main">
+        <div class="wishlist-item-title-row">
+          <span class="item-title">${titleEsc}</span>
+          ${linkBadge}
+        </div>
+        ${notesHtml}
+      </div>
+      <div class="wishlist-item-actions">
+        <button type="button" class="btn-text small-action item-edit-toggle">${isEs ? 'Editar' : 'Edit'}</button>
+        <form method="post" action="/me/wishlist/items/${idEsc}/delete" class="inline-form item-delete-form">
+          <button type="submit" class="btn-text danger small-action">${isEs ? 'Quitar' : 'Remove'}</button>
+        </form>
+      </div>
+    </div>
+    <form method="post" action="/me/wishlist/items/${idEsc}/edit" class="item-edit-form mt-3" hidden>
+      <div class="field">
+        <label for="edit-title-${idEsc}">${isEs ? 'Idea de regalo' : 'Gift idea'}</label>
+        <input id="edit-title-${idEsc}" type="text" name="title" value="${titleEsc}" maxlength="240" required>
+      </div>
+      <div class="field mt-3">
+        <label for="edit-url-${idEsc}">${isEs ? 'Enlace (opcional)' : 'Link (optional)'}</label>
+        <input id="edit-url-${idEsc}" type="url" name="url" value="${urlEsc}" maxlength="500" placeholder="https://…">
+      </div>
+      <div class="field mt-3">
+        <label for="edit-notes-${idEsc}">${isEs ? 'Detalle o talla (opcional)' : 'Note or size (optional)'}</label>
+        <input id="edit-notes-${idEsc}" type="text" name="notes" value="${notesEsc}" maxlength="400" placeholder="${isEs ? 'Color, talla, tienda…' : 'Color, size, store…'}">
+      </div>
+      <div class="card-actions mt-3">
+        <button type="submit" class="btn btn-secondary btn-compact">${isEs ? 'Guardar' : 'Save'}</button>
+        <button type="button" class="btn-text small-action item-edit-cancel">${isEs ? 'Cancelar' : 'Cancel'}</button>
+      </div>
+    </form>
+  </li>`;
+}
+
+function renderShopperItemRow(
+  item: WishlistItemShopperView,
+  targetMemberId: string,
+  isEs: boolean,
+  returnTo: string
+): string {
+  const idEsc = escapeHtml(item.id);
+  const memberEsc = escapeHtml(targetMemberId);
+  const returnEsc = escapeHtml(returnTo);
+  const isClaimed = item.claim_state !== 'available';
+
+  const linkBadge = item.url
+    ? `<a class="item-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
+    : '';
+  const notesHtml = item.notes
+    ? `<p class="item-notes">${renderTextWithLinksHtml(item.notes)}</p>`
+    : '';
+
+  let claimControls: string;
+  if (item.claim_state === 'available') {
+    claimControls = `<form method="post" action="/wishlists/${memberEsc}/items/${idEsc}/claim" class="inline-form item-claim-form" data-action="claim" data-item-id="${idEsc}">
+      <input type="hidden" name="return_to" value="${returnEsc}">
+      <button type="submit" class="btn btn-secondary btn-compact">${isEs ? 'Lo tengo' : 'I got this'}</button>
+    </form>`;
+  } else if (item.claim_state === 'claimed_by_me') {
+    claimControls = `<span class="claim-badge mine">${isEs ? 'Ya lo apartaste' : 'You got this'}</span>
+    <form method="post" action="/wishlists/${memberEsc}/items/${idEsc}/unclaim" class="inline-form item-claim-form" data-action="unclaim" data-item-id="${idEsc}">
+      <input type="hidden" name="return_to" value="${returnEsc}">
+      <button type="submit" class="btn-text small-action">${isEs ? 'Deshacer' : 'Undo'}</button>
+    </form>`;
+  } else {
+    claimControls = `<span class="claim-badge taken">${isEs ? 'Ya apartado' : 'Already claimed'}</span>`;
+  }
+
+  return `<li class="wishlist-item${isClaimed ? ' is-claimed' : ''}" data-item-id="${idEsc}" data-claim-state="${item.claim_state}">
+    <div class="wishlist-item-display">
+      <div class="wishlist-item-main">
+        <div class="wishlist-item-title-row">
+          <span class="item-title">${escapeHtml(item.title)}</span>
+          ${linkBadge}
+        </div>
+        ${notesHtml}
+      </div>
+      <div class="item-claim-wrap">
+        ${claimControls}
+      </div>
+    </div>
+  </li>`;
+}
+
+function scoreTierLabel(tier: WishlistQualityScore['tier'], isEs: boolean): string {
+  if (isEs) {
+    if (tier === 'great') return 'Excelente';
+    if (tier === 'good') return 'Bien';
+    if (tier === 'needs_work') return 'Puede mejorar';
+    return 'Necesita detalle';
+  }
+  if (tier === 'great') return 'Great';
+  if (tier === 'good') return 'Good';
+  if (tier === 'needs_work') return 'Needs detail';
+  return 'Tough to shop';
+}
+
+function renderQualityScoreCard(
+  score: WishlistQualityScore | null | undefined,
+  isStale: boolean,
+  isEs: boolean,
+  hasContent: boolean
+): string {
+  const privacyPill = `<span class="score-privacy">${LOCK_ICON_SVG}<span>${isEs ? 'Solo tú puedes ver esto' : 'Only visible to you'}</span></span>`;
+
+  let bodyHtml: string;
+  if (score) {
+    const tipsHtml =
+      score.tips.length > 0
+        ? `<ul class="score-tips">${score.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`
+        : '';
+    bodyHtml = `<div class="score-head">
+      <span class="score-badge tier-${score.tier}">${score.overall_score}/100 · ${escapeHtml(scoreTierLabel(score.tier, isEs))}</span>
+      ${isStale ? `<span class="small">${isEs ? 'Actualizando…' : 'Updating…'}</span>` : ''}
+    </div>
+    <p class="score-summary mt-3">${escapeHtml(score.summary)}</p>
+    ${score.specificity_note ? `<p class="small"><strong>${isEs ? 'Detalle:' : 'Clarity:'}</strong> ${escapeHtml(score.specificity_note)}</p>` : ''}
+    ${score.budget_note ? `<p class="small"><strong>${isEs ? 'Presupuesto:' : 'Budget fit:'}</strong> ${escapeHtml(score.budget_note)}</p>` : ''}
+    ${tipsHtml}`;
+  } else {
+    bodyHtml = `<p class="small mt-3">${isEs ? 'Calculando qué tan fácil es comprar con tu lista…' : 'Checking how easy it is for your Santa to shop from your list…'}</p>`;
+  }
+
+  return `<section id="wishlist-score-card" class="stationery-card score-card mt-4" data-lang="${isEs ? 'es' : 'en'}" data-score-stale="${isStale ? '1' : '0'}" data-has-content="${hasContent ? '1' : '0'}"${hasContent ? '' : ' hidden'}>
+    <div class="score-top-row">
+      <div>
+        ${privacyPill}
+        <h2 class="mt-2">${isEs ? 'Calidad de tu lista' : 'Wishlist checkup'}</h2>
+      </div>
+      <div class="score-actions">
+        <button type="button" id="refresh-score-btn" class="btn-text small-action">${isEs ? 'Actualizar' : 'Refresh'}</button>
+        <noscript>
+          <form method="post" action="/me/wishlist-score" class="inline-form">
+            <button type="submit" class="btn-text small-action">${isEs ? 'Revisar' : 'Check'}</button>
+          </form>
+        </noscript>
+      </div>
+    </div>
+    <div id="score-card-body">${bodyHtml}</div>
+  </section>`;
+}
+
 /** Person home page (`/me`) */
 export function renderPersonPage(opts: {
   memberName: string;
@@ -233,6 +411,9 @@ export function renderPersonPage(opts: {
   wishlistText: string;
   notesText: string;
   wishlistUpdatedAt: string | null;
+  wishlistItems?: WishlistItemOwnerView[];
+  qualityScore?: WishlistQualityScore | null;
+  scoreStale?: boolean;
   flash?: string;
   error?: string;
   onboardingCompleted?: boolean;
@@ -240,9 +421,11 @@ export function renderPersonPage(opts: {
   config?: AppConfig;
   /** Only populated on explicit no-JS POST /me/reveal — NEVER on initial GET /me */
   revealedRecipient?: {
+    id?: string;
     name: string;
     wishlist_text: string;
     notes_text: string;
+    items?: WishlistItemShopperView[];
   } | null;
 }): string {
   const config = opts.config ?? DEFAULT_APP_CONFIG;
@@ -251,6 +434,7 @@ export function renderPersonPage(opts: {
   const lang: OnboardingLang = opts.lang === 'es' ? 'es' : 'en';
   const isEs = lang === 'es';
   const seasonLabel = escapeHtml(opts.settings.season_label || 'Secret Santa 2026');
+  const wishlistItems = opts.wishlistItems ?? [];
 
   const metaPills: string[] = [];
   if (opts.settings.budget_text.trim()) {
@@ -285,14 +469,30 @@ export function renderPersonPage(opts: {
   } else if (opts.revealedRecipient) {
     // No-JS explicit POST /me/reveal view
     const recName = escapeHtml(opts.revealedRecipient.name);
-    const hasWish = opts.revealedRecipient.wishlist_text.trim().length > 0;
+    const recId = opts.revealedRecipient.id ? escapeHtml(opts.revealedRecipient.id) : '';
+    const recItems = opts.revealedRecipient.items ?? [];
+    const hasWish = recItems.length > 0 || opts.revealedRecipient.wishlist_text.trim().length > 0;
     const hasNotes = opts.revealedRecipient.notes_text.trim().length > 0;
+
+    let wishBodyHtml = '';
+    if (recItems.length > 0 && recId) {
+      wishBodyHtml = `<ul class="wishlist-list mt-3">${recItems
+        .map((item) => renderShopperItemRow(item, opts.revealedRecipient!.id!, isEs, '/me'))
+        .join('')}</ul>`;
+    } else if (opts.revealedRecipient.wishlist_text.trim()) {
+      wishBodyHtml = `<p class="recipient-text mt-3">${renderTextWithLinksHtml(opts.revealedRecipient.wishlist_text)}</p>`;
+    }
+
+    const fullListLink = recId
+      ? `<p class="mt-4"><a href="/wishlists/${recId}" class="btn btn-secondary btn-auto">${isEs ? `Ver lista completa de ${escapeHtml(firstName(opts.revealedRecipient.name))}` : `Open ${escapeHtml(firstName(opts.revealedRecipient.name))}'s full list`}</a></p>`
+      : '';
 
     const recBody =
       !hasWish && !hasNotes
-        ? `<p class="empty mt-3">${isEs ? `${recName} todavía no ha escrito nada. Vuelve a revisar en unos días.` : `${recName} hasn't written anything yet. Check back in a few days.`}</p>`
-        : `${hasWish ? `<p class="recipient-text mt-3">${escapeHtml(opts.revealedRecipient.wishlist_text)}</p>` : ''}
-           ${hasNotes ? `<h2>${isEs ? `Sobre ${recName}` : `About ${recName}`}</h2><p class="recipient-text mt-3">${escapeHtml(opts.revealedRecipient.notes_text)}</p>` : ''}`;
+        ? `<p class="empty mt-3">${isEs ? `${recName} todavía no ha escrito nada. Vuelve a revisar en unos días.` : `${recName} hasn't written anything yet. Check back in a few days.`}</p>${fullListLink}`
+        : `${wishBodyHtml}
+           ${hasNotes ? `<h2 class="mt-4">${isEs ? `Sobre ${recName}` : `About ${recName}`}</h2><p class="recipient-text mt-3">${renderTextWithLinksHtml(opts.revealedRecipient.notes_text)}</p>` : ''}
+           ${fullListLink}`;
 
     matchAreaHtml = `<section class="tag-wrap" aria-label="${isEs ? 'A quién te tocó regalar' : "Who you're giving to"}">
       <div class="tag-static-open">
@@ -339,17 +539,44 @@ export function renderPersonPage(opts: {
       : `Saved ${escapeHtml(formatDateLong(opts.wishlistUpdatedAt))}.`
     : '';
 
-  const hasWishlist = Boolean(opts.wishlistText.trim() || opts.notesText.trim());
+  const hasWishlist = Boolean(wishlistItems.length > 0 || opts.wishlistText.trim() || opts.notesText.trim());
 
-  const wishlistFormCard = `<div class="stationery-card${hasWishlist ? ' mt-4' : ''}">
-        <form id="wishlist-form" method="post" action="/me/wishlist" data-lang="${lang}">
+  const itemsListHtml =
+    wishlistItems.length > 0
+      ? wishlistItems.map((item) => renderOwnerItemRow(item, isEs)).join('')
+      : `<li class="wishlist-empty-item empty">${isEs ? 'Todavía no agregas ideas individuales.' : 'No wishlist items added yet.'}</li>`;
+
+  const wishlistEditorCard = `<div class="stationery-card${hasWishlist ? ' mt-4' : ''}">
+        <h2>${isEs ? 'Tu lista de deseos' : 'Your wishlist'}</h2>
+        <p class="help mt-2">${isEs ? 'Cada idea aparece como un artículo separado para que cualquiera pueda apartarlo en secreto sin que tú lo veas.' : 'Each wish is its own item so shoppers can secretly cross off what they buy without spoiling you.'}</p>
+
+        <ul id="my-wishlist-items" class="wishlist-list mt-3" data-lang="${lang}">
+          ${itemsListHtml}
+        </ul>
+
+        <form id="add-item-form" method="post" action="/me/wishlist/items" class="add-item-box mt-4" data-lang="${lang}">
           <div class="field">
-            <label for="wishlist-text">${isEs ? 'Tu lista de deseos' : 'Your wishlist'}</label>
-            <p class="help">${isEs ? 'Ideas, tallas, enlaces o «por favor ya no más velas». Lo que ayude a tu Santa.' : 'Ideas, sizes, links, or "please no more candles". Anything that helps your Santa.'}</p>
-            <textarea id="wishlist-text" name="wishlist_text" placeholder="${isEs ? 'Calcetines calientitos, buen café, un libro que quieras leer…' : "Warm socks, good coffee, a book you've been wanting…"}">${escapeHtml(opts.wishlistText)}</textarea>
+            <label for="new-item-title">${isEs ? 'Agregar una idea' : 'Add a gift idea'}</label>
+            <input id="new-item-title" type="text" name="title" maxlength="240" placeholder="${isEs ? 'Ej. Calcetines de lana merino, libro de cocina…' : 'e.g. Merino wool socks, pour-over coffee kettle…'}" required>
           </div>
+          <div class="admin-grid two mt-3">
+            <div class="field">
+              <label for="new-item-url">${isEs ? 'Enlace (opcional)' : 'Link (optional)'}</label>
+              <input id="new-item-url" type="url" name="url" maxlength="500" placeholder="https://…">
+            </div>
+            <div class="field">
+              <label for="new-item-notes">${isEs ? 'Detalle o talla (opcional)' : 'Note or size (optional)'}</label>
+              <input id="new-item-notes" type="text" name="notes" maxlength="400" placeholder="${isEs ? 'Color, talla, tienda…' : 'Color, size, store…'}">
+            </div>
+          </div>
+          <p id="add-item-error" class="field-error" role="alert" hidden></p>
+          <div class="mt-3">
+            <button type="submit" id="add-item-btn" class="btn btn-secondary btn-auto">${isEs ? 'Agregar a mi lista' : 'Add to my wishlist'}</button>
+          </div>
+        </form>
 
-          <div class="field mt-4">
+        <form id="wishlist-form" method="post" action="/me/wishlist" data-lang="${lang}" class="mt-5">
+          <div class="field">
             <label for="notes-text">${isEs ? 'Sobre ti' : 'About you'}</label>
             <p class="help">${isEs ? 'Tallas, colores favoritos, pasatiempos o cosas que prefieras evitar.' : 'Sizes, favorite colors, hobbies, or things you would rather skip.'}</p>
             <textarea id="notes-text" name="notes_text" class="short" placeholder="${isEs ? 'Talla M, le encanta cocinar, nada de velas aromáticas…' : 'Medium shirts, loves cooking, no scented candles…'}">${escapeHtml(opts.notesText)}</textarea>
@@ -357,13 +584,30 @@ export function renderPersonPage(opts: {
 
           <p id="wishlist-error" class="field-error" role="alert" hidden></p>
 
-          <div class="mt-5">
+          <div class="mt-4">
             <button type="submit" id="wishlist-save-btn" class="btn btn-secondary">${isEs ? 'Guardar mi lista' : 'Save my wishlist'}</button>
           </div>
 
           <p id="wishlist-saved-note" class="small mt-3"${savedLabel ? '' : ' hidden'}>${savedLabel}</p>
         </form>
       </div>`;
+
+  const scoreCardHtml = renderQualityScoreCard(
+    opts.qualityScore,
+    Boolean(opts.scoreStale),
+    isEs,
+    hasWishlist
+  );
+
+  const browseCalloutHtml = `<div class="stationery-card browse-callout mt-4">
+      <div class="browse-callout-row">
+        <div>
+          <h2>${isEs ? 'Listas de deseos de todos' : "Everyone's wishlists"}</h2>
+          <p class="small">${isEs ? 'Ve lo que todos pidieron y marca lo que ya compraste para no repetir regalos.' : "See everyone's wishes and cross off what you buy so nobody gets duplicates."}</p>
+        </div>
+        <a href="/wishlists" class="btn btn-secondary btn-auto">${isEs ? 'Ver listas' : 'Browse lists'}</a>
+      </div>
+    </div>`;
 
   const wishlistSectionHtml = hasWishlist
     ? `<div class="helper-callout helper-callout-primary">
@@ -373,21 +617,23 @@ export function renderPersonPage(opts: {
           <a href="/me/onboarding" id="primary-onboarding-cta" class="btn btn-primary mt-3">${isEs ? 'Platicar o escribir con el ayudante' : 'Talk or type with Holiday Helper'}</a>
         </div>
       </div>
-      ${wishlistFormCard}`
+      ${scoreCardHtml}
+      ${wishlistEditorCard}`
     : `<div class="stationery-card onboarding-promo">
         <div class="eyebrow eyebrow-left"><span class="eyebrow-star" aria-hidden="true">${STAR_8_SVG}</span><span>${isEs ? 'Ayudante Navideño' : 'Holiday Gift Helper'}</span></div>
         <h2>${isEs ? 'Arma tu lista en 2 minutos' : 'Build your wishlist in 2 minutes'}</h2>
         <p class="lead-body mt-2">${isEs ? 'Platica o escribe 5 preguntas rápidas y organizamos tus ideas para tu Santa.' : "Talk or type through 5 quick questions — we'll organize your ideas neatly for your Santa."}</p>
         <a href="/me/onboarding" id="primary-onboarding-cta" class="btn btn-primary mt-4">${isEs ? 'Hablar o escribir mi lista' : 'Talk or type my wishlist'}</a>
       </div>
+      ${scoreCardHtml}
       <details class="manual-wishlist-disclosure mt-4">
         <summary>${isEs ? 'O escribir mi lista manualmente' : 'Or type my wishlist manually'}</summary>
-        <div class="mt-3">${wishlistFormCard}</div>
+        <div class="mt-3">${wishlistEditorCard}</div>
       </details>`;
 
   return renderDocument({
     appTitle: config.appTitle,
-    content: `${renderMemberHeader(opts.memberName, undefined, config.appTitle)}
+    content: `${renderMemberHeader(opts.memberName, undefined, config.appTitle, { lang, activeNav: 'me' })}
     ${flashHtml}
     <div class="greeting-block">
       <div class="eyebrow eyebrow-left"><span>${seasonLabel}</span></div>
@@ -396,6 +642,7 @@ export function renderPersonPage(opts: {
     </div>
 
     ${matchAreaHtml}
+    ${browseCalloutHtml}
 
     <section class="section">
       ${wishlistSectionHtml}
@@ -407,6 +654,169 @@ export function renderPersonPage(opts: {
         <button type="submit" class="inline-link-btn">${isEs ? 'Cerrar sesión' : 'Log out'}</button>
       </form>
     </footer>`,
+  });
+}
+
+/** Shared directory of everyone's wishlists (`/wishlists`) */
+export function renderWishlistsDirectoryPage(opts: {
+  memberName: string;
+  entries: WishlistDirectoryEntry[];
+  lang: OnboardingLang;
+  config?: AppConfig;
+}): string {
+  const config = opts.config ?? DEFAULT_APP_CONFIG;
+  const isEs = opts.lang === 'es';
+
+  const cardsHtml =
+    opts.entries.length === 0
+      ? `<p class="empty">${isEs ? 'Todavía no hay participantes.' : 'No participants yet.'}</p>`
+      : `<div class="wishlist-dir-grid mt-4">${opts.entries
+          .map((entry) => {
+            const nameEsc = escapeHtml(entry.name);
+            const youBadge = entry.is_me
+              ? `<span class="dir-you-pill">${isEs ? 'Tú' : 'You'}</span>`
+              : '';
+            const countText =
+              entry.item_count === 0
+                ? isEs
+                  ? 'Sin artículos aún'
+                  : 'No items yet'
+                : isEs
+                  ? `${entry.item_count} ${entry.item_count === 1 ? 'idea' : 'ideas'}`
+                  : `${entry.item_count} ${entry.item_count === 1 ? 'item' : 'items'}`;
+
+            // Never expose available_count for the viewer's own list
+            let openPill = '';
+            if (!entry.is_me && entry.item_count > 0 && entry.available_count !== null) {
+              openPill =
+                entry.available_count === 0
+                  ? `<span class="status-pill wait">${isEs ? 'Todo apartado' : 'All claimed'}</span>`
+                  : `<span class="status-pill ok">${isEs ? `${entry.available_count} disponibles` : `${entry.available_count} open`}</span>`;
+            } else if (entry.is_me) {
+              openPill = `<span class="status-pill wait">${isEs ? 'Tu lista' : 'Edit on My page'}</span>`;
+            }
+
+            return `<a class="dir-card" href="/wishlists/${escapeHtml(entry.id)}">
+              <div class="dir-card-top">
+                <strong>${nameEsc}</strong>
+                ${youBadge}
+              </div>
+              <div class="dir-card-meta">
+                <span class="small">${escapeHtml(countText)}</span>
+                ${openPill}
+              </div>
+            </a>`;
+          })
+          .join('')}</div>`;
+
+  return renderDocument({
+    appTitle: config.appTitle,
+    content: `${renderMemberHeader(opts.memberName, undefined, config.appTitle, { lang: opts.lang, activeNav: 'wishlists' })}
+    <div class="greeting-block">
+      <div class="eyebrow eyebrow-left"><span>${escapeHtml(isEs ? config.appTitleEs : config.appTitle)}</span></div>
+      <h1>${isEs ? 'Listas de deseos de todos' : "Everyone's wishlists"}</h1>
+      <p class="lead-body mt-2">${isEs ? 'Toca un nombre para ver sus ideas y apartar lo que ya compraste. El dueño de la lista nunca ve qué está apartado.' : "Tap anyone's name to see what they're wishing for and cross off gifts you buy so nobody gets duplicates."}</p>
+    </div>
+    ${cardsHtml}`,
+  });
+}
+
+/** Single member's wishlist view (`/wishlists/:memberId`) */
+export function renderMemberWishlistPage(opts: {
+  viewerName: string;
+  targetName: string;
+  targetMemberId: string;
+  isMe: boolean;
+  notesText: string;
+  updatedAt: string | null;
+  ownerItems?: WishlistItemOwnerView[];
+  shopperItems?: WishlistItemShopperView[];
+  lang: OnboardingLang;
+  flash?: string;
+  config?: AppConfig;
+}): string {
+  const config = opts.config ?? DEFAULT_APP_CONFIG;
+  const isEs = opts.lang === 'es';
+  const targetShort = escapeHtml(firstName(opts.targetName));
+  const targetFull = escapeHtml(opts.targetName);
+  const flashHtml = opts.flash ? `<div class="flash" role="status">${escapeHtml(opts.flash)}</div>` : '';
+
+  let itemsHtml: string;
+  let infoBanner: string;
+
+  if (opts.isMe) {
+    const items = opts.ownerItems ?? [];
+    infoBanner = `<div class="info mt-3">
+      <p>${isEs ? 'Así ven tu lista los demás. Lo que otros aparten siempre permanece oculto para ti.' : 'This is how others see your list. Anything people cross off stays completely hidden from you.'}</p>
+      <p class="mt-3"><a href="/me" class="btn btn-primary btn-auto">${isEs ? 'Editar mi lista' : 'Edit my wishlist'}</a></p>
+    </div>`;
+    itemsHtml =
+      items.length === 0
+        ? `<p class="empty mt-4">${isEs ? 'Todavía no has agregado artículos a tu lista.' : "You haven't added any wishlist items yet."}</p>`
+        : `<ul class="wishlist-list mt-4">${items
+            .map((item) => {
+              const linkBadge = item.url
+                ? `<a class="item-link" href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatUrlHost(item.url))} ↗</a>`
+                : '';
+              const notesHtml = item.notes
+                ? `<p class="item-notes">${renderTextWithLinksHtml(item.notes)}</p>`
+                : '';
+              return `<li class="wishlist-item">
+                <div class="wishlist-item-display">
+                  <div class="wishlist-item-main">
+                    <div class="wishlist-item-title-row">
+                      <span class="item-title">${escapeHtml(item.title)}</span>
+                      ${linkBadge}
+                    </div>
+                    ${notesHtml}
+                  </div>
+                </div>
+              </li>`;
+            })
+            .join('')}</ul>`;
+  } else {
+    const items = opts.shopperItems ?? [];
+    infoBanner = `<div class="info mt-3">
+      <p>${isEs ? `Marca lo que ya compraste para que no se repitan regalos. ${targetShort} nunca verá lo que está apartado, y los demás solo ven que ya está tomado.` : `Cross off gifts you've bought so nobody buys duplicates. ${targetShort} can't see what's crossed off — and other shoppers only see that an item is taken, not who bought it.`}</p>
+    </div>`;
+    itemsHtml =
+      items.length === 0
+        ? `<p class="empty mt-4">${isEs ? `${targetFull} todavía no ha agregado ideas.` : `${targetFull} hasn't added any items yet.`}</p>`
+        : `<ul class="wishlist-list mt-4" data-shopper-list="1" data-lang="${opts.lang}">${items
+            .map((item) =>
+              renderShopperItemRow(
+                item,
+                opts.targetMemberId,
+                isEs,
+                `/wishlists/${opts.targetMemberId}`
+              )
+            )
+            .join('')}</ul>`;
+  }
+
+  const notesCard = opts.notesText.trim()
+    ? `<section class="stationery-card mt-4">
+        <h2>${isEs ? `Sobre ${targetShort}` : `About ${targetShort}`}</h2>
+        <p class="recipient-text mt-3">${renderTextWithLinksHtml(opts.notesText)}</p>
+      </section>`
+    : '';
+
+  return renderDocument({
+    appTitle: config.appTitle,
+    toast: opts.flash,
+    content: `${renderMemberHeader(opts.viewerName, undefined, config.appTitle, { lang: opts.lang, activeNav: 'wishlists' })}
+    ${flashHtml}
+    <p class="mt-2"><a href="/wishlists" class="btn-text small-action">${isEs ? '← Todas las listas' : "← Everyone's wishlists"}</a></p>
+    <div class="greeting-block mt-2">
+      <h1>${isEs ? `Lista de deseos de ${targetFull}` : `${targetFull}'s wishlist`}</h1>
+      ${opts.updatedAt ? `<p class="small">${isEs ? 'Actualizada ' : 'Updated '}${escapeHtml(formatDateLong(opts.updatedAt))}</p>` : ''}
+    </div>
+    ${infoBanner}
+    <section class="stationery-card mt-4">
+      <h2>${isEs ? 'Ideas de regalo' : 'Wishlist items'}</h2>
+      ${itemsHtml}
+    </section>
+    ${notesCard}`,
   });
 }
 
@@ -550,6 +960,7 @@ export function renderOnboardingPage(opts: {
           <p id="ob-transcript" class="live-transcript" aria-live="polite"></p>
           <audio id="ob-remote-audio" playsinline autoplay></audio>
           <div class="card-actions mt-4">
+            <button type="button" id="ob-back-btn" class="btn-text small-action" hidden>${isEs ? 'Atrás' : 'Back'}</button>
             <button type="button" id="ob-done-btn" class="btn btn-primary btn-auto">${isEs ? 'Listo' : 'Done'}</button>
             <button type="button" id="ob-bail-btn" class="btn btn-secondary btn-auto">${isEs ? 'Escribir esta' : 'Type this one'}</button>
             <button type="button" id="ob-skip-btn" class="btn-text small-action">${isEs ? 'Saltar' : 'Skip'}</button>
@@ -561,6 +972,7 @@ export function renderOnboardingPage(opts: {
           <label for="ob-text-input" class="visually-hidden">${isEs ? 'Tu respuesta' : 'Your answer'}</label>
           <textarea id="ob-text-input" class="short" maxlength="1000" placeholder="${escapeHtml(firstQuestion.placeholder)}"></textarea>
           <div class="card-actions mt-4">
+            <button type="button" id="ob-type-back-btn" class="btn-text small-action" hidden>${isEs ? 'Atrás' : 'Back'}</button>
             <button type="button" id="ob-type-next-btn" class="btn btn-primary btn-auto">${isEs ? 'Siguiente' : 'Next'}</button>
             <button type="button" id="ob-type-skip-btn" class="btn-text small-action">${isEs ? 'Saltar' : 'Skip'}</button>
             ${
@@ -582,8 +994,10 @@ export function renderOnboardingPage(opts: {
         }</p>
 
         <div class="field mt-4">
-          <label id="ob-review-wish-label" for="ob-review-wishlist">${isEs ? 'Ideas de regalo' : 'Wishlist ideas'}</label>
-          <textarea id="ob-review-wishlist"></textarea>
+          <label id="ob-review-wish-label">${isEs ? 'Ideas de regalo' : 'Wishlist ideas'}</label>
+          <div id="ob-review-items-list" class="review-items-list"></div>
+          <button type="button" id="ob-add-review-item-btn" class="btn btn-secondary btn-auto mt-3">${isEs ? '+ Agregar otra idea' : '+ Add another item'}</button>
+          <textarea id="ob-review-wishlist" hidden></textarea>
         </div>
 
         <div class="field mt-4">
@@ -596,6 +1010,9 @@ export function renderOnboardingPage(opts: {
         <div class="card-actions mt-5">
           <button type="button" id="ob-save-final-btn" class="btn btn-primary">${
             isEs ? 'Se ve bien — guardar mi lista' : 'Looks right — save my wishlist'
+          }</button>
+          <button type="button" id="ob-review-back-btn" class="btn-text small-action">${
+            isEs ? 'Volver a las preguntas' : 'Back to questions'
           }</button>
           <button type="button" id="ob-restart-btn" class="btn-text small-action">${
             isEs ? 'Empezar de nuevo' : 'Start over'

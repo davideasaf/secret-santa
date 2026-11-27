@@ -1,6 +1,6 @@
 import { encryptRecipient, generateId } from './crypto';
 import { runSecretSantaDraw } from './draw';
-import { canonicalPair } from './http';
+import { canonicalPair, sanitizeHttpUrl } from './http';
 import type {
   ClaimEventView,
   Env,
@@ -12,6 +12,12 @@ import type {
   OnboardingLang,
   RelinkRequestView,
   SettingsRow,
+  WishlistClaimState,
+  WishlistDirectoryEntry,
+  WishlistItemOwnerView,
+  WishlistItemShopperView,
+  WishlistQualityScore,
+  WishlistQualityTier,
 } from './types';
 
 /**
@@ -86,7 +92,7 @@ export async function updateSettings(
 
 /** List all members with claim timestamp, wishlist presence, preferences, and active session count. Never includes matches. */
 export async function listMemberSummaries(env: Env): Promise<MemberSummary[]> {
-  await ensureOnboardingTable(env);
+  await Promise.all([ensureOnboardingTable(env), ensureWishlistTables(env)]);
   const nowIso = new Date().toISOString();
   const { results } = await env.DB.prepare(
     `SELECT
@@ -97,10 +103,15 @@ export async function listMemberSummaries(env: Env): Promise<MemberSummary[]> {
        m.created_at,
        (SELECT MAX(ce.claimed_at) FROM claim_events ce WHERE ce.member_id = m.id) AS claimed_at,
        CASE
-         WHEN TRIM(COALESCE(i.wishlist_text, '')) <> '' OR TRIM(COALESCE(i.notes_text, '')) <> ''
+         WHEN TRIM(COALESCE(i.wishlist_text, '')) <> ''
+           OR TRIM(COALESCE(i.notes_text, '')) <> ''
+           OR EXISTS (SELECT 1 FROM wishlist_items wi WHERE wi.member_id = m.id)
          THEN 1 ELSE 0
        END AS has_wishlist,
-       i.updated_at AS wishlist_updated_at,
+       COALESCE(
+         (SELECT MAX(wi.updated_at) FROM wishlist_items wi WHERE wi.member_id = m.id),
+         i.updated_at
+       ) AS wishlist_updated_at,
        (SELECT COUNT(*) FROM sessions s
         WHERE s.member_id = m.id AND s.revoked_at IS NULL AND s.expires_at > ?) AS active_sessions_count,
        COALESCE(o.preferred_lang, 'en') AS preferred_lang,
@@ -350,6 +361,25 @@ export async function getMemberInterests(env: Env, memberId: string): Promise<In
     .bind(memberId)
     .first<InterestsRow>();
   return row ?? null;
+}
+
+export async function saveMemberNotesOnly(
+  env: Env,
+  memberId: string,
+  notesText: string
+): Promise<string> {
+  const nowIso = new Date().toISOString();
+  const notes = notesText.slice(0, 4000);
+  await env.DB.prepare(
+    `INSERT INTO interests (member_id, wishlist_text, notes_text, interview_json, updated_at)
+     VALUES (?, '', ?, '[]', ?)
+     ON CONFLICT(member_id) DO UPDATE SET
+       notes_text = excluded.notes_text,
+       updated_at = excluded.updated_at`
+  )
+    .bind(memberId, notes, nowIso)
+    .run();
+  return nowIso;
 }
 
 export async function saveMemberInterests(
@@ -827,4 +857,930 @@ export async function refundVoiceSessionQuota(
     env.DB.prepare(`UPDATE rate_limits SET count = MAX(0, count - 1) WHERE key = ?`).bind(dailyKey),
     env.DB.prepare(`UPDATE rate_limits SET count = MAX(0, count - 1) WHERE key = ?`).bind(monthlyKey),
   ]);
+}
+
+// ---- Structured Wishlist Items, Spoiler-Free Claiming, and Private Quality Scores ----
+
+export const MAX_WISHLIST_ITEMS = 50;
+
+export async function ensureWishlistTables(env: Env): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS wishlist_items (
+        id TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        claimed_by_member_id TEXT REFERENCES members(id) ON DELETE SET NULL,
+        claimed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (claimed_by_member_id IS NULL OR claimed_by_member_id <> member_id)
+      )`
+    ),
+    env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_wishlist_items_member_sort
+        ON wishlist_items(member_id, sort_order, created_at)`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS wishlist_item_migrations (
+        member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+        migrated_at TEXT NOT NULL
+      )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS wishlist_scores (
+        member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+        content_hash TEXT NOT NULL,
+        overall_score INTEGER NOT NULL,
+        tier TEXT NOT NULL CHECK (tier IN ('great', 'good', 'needs_work', 'poor')),
+        summary TEXT NOT NULL,
+        specificity_note TEXT NOT NULL DEFAULT '',
+        budget_note TEXT NOT NULL DEFAULT '',
+        tips_json TEXT NOT NULL DEFAULT '[]',
+        model TEXT NOT NULL DEFAULT '',
+        scored_at TEXT NOT NULL
+      )`
+    ),
+  ]);
+}
+
+const LEGACY_PREFIXES = [
+  /^enjoys lately:\s*/i,
+  /^would love to unwrap:\s*/i,
+  /^disfruta últimamente:\s*/i,
+  /^le encantaría recibir:\s*/i,
+  /^enjoys:\s*/i,
+  /^ideas and favorites:\s*/i,
+  /^specific ideas:\s*/i,
+  /^more ideas:\s*/i,
+];
+
+/** Parse legacy multiline `interests.wishlist_text` into individual structured wishlist items. */
+export function parseLegacyWishlistLines(
+  wishlistText: string
+): Array<{ title: string; url: string; notes: string }> {
+  const seen = new Set<string>();
+  const items: Array<{ title: string; url: string; notes: string }> = [];
+
+  for (const rawLine of wishlistText.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line) continue;
+
+    // Strip leading bullets or list numbering
+    line = line.replace(/^(?:[•\-*]|\d+[.)])\s+/, '').trim();
+    for (const prefixRe of LEGACY_PREFIXES) {
+      line = line.replace(prefixRe, '').trim();
+    }
+    if (!line) continue;
+
+    let url = '';
+    const urlMatch = /https?:\/\/[^\s<>()]+/i.exec(line);
+    if (urlMatch) {
+      let rawUrl = urlMatch[0];
+      while (rawUrl.length > 0 && /[.,;!?)}\]]$/.test(rawUrl)) {
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      url = sanitizeHttpUrl(rawUrl);
+      if (url) {
+        line = (line.slice(0, urlMatch.index) + line.slice(urlMatch.index + urlMatch[0].length))
+          .replace(/\(\s*\)/g, '')
+          .replace(/^[\s—\-:]+|[\s—\-:]+$/g, '')
+          .trim();
+      }
+    }
+
+    let title = line;
+    let notes = '';
+    const dashParts = line.split(/\s+—\s+/);
+    if (dashParts.length > 1 && dashParts[0].trim()) {
+      title = dashParts[0].trim();
+      notes = dashParts.slice(1).join(' — ').trim();
+    }
+
+    if (!title && url) {
+      try {
+        title = new URL(url).hostname.replace(/^www\./, '');
+      } catch {
+        title = url;
+      }
+    }
+
+    title = title.slice(0, 240);
+    notes = notes.slice(0, 400);
+    if (!title) continue;
+
+    const dedupeKey = `${title.toLowerCase()}|${url.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    items.push({ title, url, notes });
+    if (items.length >= MAX_WISHLIST_ITEMS) break;
+  }
+
+  return items;
+}
+
+/** One-time automatic migration from legacy `interests.wishlist_text` into `wishlist_items`. */
+export async function ensureMemberWishlistMigrated(env: Env, memberId: string): Promise<void> {
+  await ensureWishlistTables(env);
+
+  const marker = await env.DB.prepare(
+    `SELECT 1 AS ok FROM wishlist_item_migrations WHERE member_id = ?`
+  )
+    .bind(memberId)
+    .first<{ ok: number }>();
+  if (marker) return;
+
+  const memberRow = await env.DB.prepare(`SELECT id FROM members WHERE id = ?`)
+    .bind(memberId)
+    .first<{ id: string }>();
+  if (!memberRow) return;
+
+  const [countRow, interestsRow] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM wishlist_items WHERE member_id = ?`)
+      .bind(memberId)
+      .first<{ cnt: number }>(),
+    env.DB.prepare(`SELECT wishlist_text FROM interests WHERE member_id = ?`)
+      .bind(memberId)
+      .first<{ wishlist_text: string }>(),
+  ]);
+
+  const nowIso = new Date().toISOString();
+  if (Number(countRow?.cnt ?? 0) === 0 && !interestsRow?.wishlist_text?.trim()) {
+    return;
+  }
+
+  const statements: D1PreparedStatement[] = [];
+
+  if (Number(countRow?.cnt ?? 0) === 0 && interestsRow?.wishlist_text?.trim()) {
+    const parsed = parseLegacyWishlistLines(interestsRow.wishlist_text);
+    parsed.forEach((item, idx) => {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO wishlist_items
+             (id, member_id, title, url, notes, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(generateId(), memberId, item.title, item.url, item.notes, idx, nowIso, nowIso)
+      );
+    });
+  }
+
+  statements.push(
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO wishlist_item_migrations (member_id, migrated_at) VALUES (?, ?)`
+    ).bind(memberId, nowIso)
+  );
+
+  await env.DB.batch(statements);
+}
+
+/** Keep `interests.wishlist_text` synchronized with `wishlist_items` while preserving notes and chat history. */
+export async function syncInterestsWishlistTextFromItems(env: Env, memberId: string): Promise<string> {
+  const { results } = await env.DB.prepare(
+    `SELECT title, url, notes
+     FROM wishlist_items
+     WHERE member_id = ?
+     ORDER BY sort_order ASC, created_at ASC`
+  )
+    .bind(memberId)
+    .all<{ title: string; url: string; notes: string }>();
+
+  const formatted = (results ?? [])
+    .map((item) => {
+      let line = `• ${item.title}`;
+      if (item.url) line += ` ${item.url}`;
+      if (item.notes) line += ` — ${item.notes}`;
+      return line;
+    })
+    .join('\n')
+    .slice(0, 6000);
+
+  const nowIso = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO interests (member_id, wishlist_text, notes_text, interview_json, updated_at)
+     VALUES (?, ?, '', '[]', ?)
+     ON CONFLICT(member_id) DO UPDATE SET
+       wishlist_text = excluded.wishlist_text,
+       updated_at = excluded.updated_at`
+  )
+    .bind(memberId, formatted, nowIso)
+    .run();
+
+  return nowIso;
+}
+
+/** Owner view of their wishlist items — NEVER selects or exposes claim fields. */
+export async function listOwnerWishlistItems(
+  env: Env,
+  memberId: string
+): Promise<WishlistItemOwnerView[]> {
+  await ensureMemberWishlistMigrated(env, memberId);
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, url, notes, sort_order, updated_at
+     FROM wishlist_items
+     WHERE member_id = ?
+     ORDER BY sort_order ASC, created_at ASC`
+  )
+    .bind(memberId)
+    .all<WishlistItemOwnerView>();
+  return results ?? [];
+}
+
+export async function addWishlistItem(
+  env: Env,
+  memberId: string,
+  input: { title: string; url?: string; notes?: string }
+): Promise<WishlistItemOwnerView> {
+  await ensureMemberWishlistMigrated(env, memberId);
+
+  const title = input.title.trim().slice(0, 240);
+  if (!title) {
+    throw new Error('Item title is required.');
+  }
+  const url = sanitizeHttpUrl(input.url ?? '');
+  const notes = (input.notes ?? '').trim().slice(0, 400);
+
+  const stats = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt, COALESCE(MAX(sort_order), -1) AS max_sort
+     FROM wishlist_items
+     WHERE member_id = ?`
+  )
+    .bind(memberId)
+    .first<{ cnt: number; max_sort: number }>();
+
+  if (Number(stats?.cnt ?? 0) >= MAX_WISHLIST_ITEMS) {
+    throw new Error(`You can save up to ${MAX_WISHLIST_ITEMS} items on your wishlist.`);
+  }
+
+  const id = generateId();
+  const sortOrder = Number(stats?.max_sort ?? -1) + 1;
+  const nowIso = new Date().toISOString();
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO wishlist_items
+         (id, member_id, title, url, notes, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, memberId, title, url, notes, sortOrder, nowIso, nowIso),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO wishlist_item_migrations (member_id, migrated_at) VALUES (?, ?)`
+    ).bind(memberId, nowIso),
+  ]);
+
+  await syncInterestsWishlistTextFromItems(env, memberId);
+  return { id, title, url, notes, sort_order: sortOrder, updated_at: nowIso };
+}
+
+/** Update an owner's item fields while silently preserving any hidden claim status. */
+export async function updateWishlistItem(
+  env: Env,
+  memberId: string,
+  itemId: string,
+  input: { title?: string; url?: string; notes?: string }
+): Promise<WishlistItemOwnerView | null> {
+  await ensureMemberWishlistMigrated(env, memberId);
+
+  const existing = await env.DB.prepare(
+    `SELECT id, title, url, notes, sort_order, updated_at
+     FROM wishlist_items
+     WHERE id = ? AND member_id = ?`
+  )
+    .bind(itemId, memberId)
+    .first<WishlistItemOwnerView>();
+  if (!existing) return null;
+
+  const title =
+    input.title !== undefined && input.title.trim()
+      ? input.title.trim().slice(0, 240)
+      : existing.title;
+  const url = input.url !== undefined ? sanitizeHttpUrl(input.url) : existing.url;
+  const notes = input.notes !== undefined ? input.notes.trim().slice(0, 400) : existing.notes;
+  const nowIso = new Date().toISOString();
+
+  await env.DB.prepare(
+    `UPDATE wishlist_items
+     SET title = ?, url = ?, notes = ?, updated_at = ?
+     WHERE id = ? AND member_id = ?`
+  )
+    .bind(title, url, notes, nowIso, itemId, memberId)
+    .run();
+
+  await syncInterestsWishlistTextFromItems(env, memberId);
+  return { ...existing, title, url, notes, updated_at: nowIso };
+}
+
+export async function deleteWishlistItem(
+  env: Env,
+  memberId: string,
+  itemId: string
+): Promise<boolean> {
+  await ensureMemberWishlistMigrated(env, memberId);
+
+  const res = await env.DB.prepare(
+    `DELETE FROM wishlist_items WHERE id = ? AND member_id = ?`
+  )
+    .bind(itemId, memberId)
+    .run();
+
+  const deleted = (res.meta?.changes ?? 0) > 0;
+  if (deleted) {
+    await syncInterestsWishlistTextFromItems(env, memberId);
+  }
+  return deleted;
+}
+
+/**
+ * Reconcile a list of items into `wishlist_items`, preserving any existing claim state on
+ * matched items (by ID or normalized title).
+ */
+export async function reconcileWishlistItemsFromList(
+  env: Env,
+  memberId: string,
+  nextItems: Array<{ id?: string; title: string; url?: string; notes?: string }>,
+  opts?: { replaceAll?: boolean; skipSyncText?: boolean }
+): Promise<WishlistItemOwnerView[]> {
+  await ensureMemberWishlistMigrated(env, memberId);
+
+  const { results: existingRows } = await env.DB.prepare(
+    `SELECT id, title, url, notes, sort_order, updated_at
+     FROM wishlist_items
+     WHERE member_id = ?
+     ORDER BY sort_order ASC, created_at ASC`
+  )
+    .bind(memberId)
+    .all<WishlistItemOwnerView>();
+  const existing = existingRows ?? [];
+
+  const normalized = nextItems
+    .map((item) => {
+      const title = item.title.trim().slice(0, 240);
+      const url = sanitizeHttpUrl(item.url ?? '');
+      const notes = (item.notes ?? '').trim().slice(0, 400);
+      return { id: item.id?.trim() || undefined, title, url, notes };
+    })
+    .filter((item) => item.title.length > 0)
+    .slice(0, MAX_WISHLIST_ITEMS);
+
+  const nowIso = new Date().toISOString();
+  const matchedExistingIds = new Set<string>();
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO wishlist_item_migrations (member_id, migrated_at) VALUES (?, ?)`
+    ).bind(memberId, nowIso),
+  ];
+
+  // If appending without replaceAll, place new items after existing sort_orders
+  let appendOrder = existing.reduce((max, row) => Math.max(max, row.sort_order), -1) + 1;
+
+  normalized.forEach((item, idx) => {
+    let match = item.id
+      ? existing.find((e) => e.id === item.id && !matchedExistingIds.has(e.id))
+      : undefined;
+    if (!match) {
+      const lowerTitle = item.title.toLowerCase();
+      match = existing.find(
+        (e) => e.title.toLowerCase() === lowerTitle && !matchedExistingIds.has(e.id)
+      );
+    }
+
+    if (match) {
+      matchedExistingIds.add(match.id);
+      const nextOrder = opts?.replaceAll ? idx : match.sort_order;
+      statements.push(
+        env.DB.prepare(
+          `UPDATE wishlist_items
+           SET title = ?, url = ?, notes = ?, sort_order = ?, updated_at = ?
+           WHERE id = ? AND member_id = ?`
+        ).bind(item.title, item.url, item.notes, nextOrder, nowIso, match.id, memberId)
+      );
+    } else {
+      const nextOrder = opts?.replaceAll ? idx : appendOrder++;
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO wishlist_items
+             (id, member_id, title, url, notes, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(generateId(), memberId, item.title, item.url, item.notes, nextOrder, nowIso, nowIso)
+      );
+    }
+  });
+
+  if (opts?.replaceAll) {
+    for (const oldRow of existing) {
+      if (!matchedExistingIds.has(oldRow.id)) {
+        statements.push(
+          env.DB.prepare(`DELETE FROM wishlist_items WHERE id = ? AND member_id = ?`).bind(
+            oldRow.id,
+            memberId
+          )
+        );
+      }
+    }
+  }
+
+  await env.DB.batch(statements);
+  if (!opts?.skipSyncText) {
+    await syncInterestsWishlistTextFromItems(env, memberId);
+  }
+  return listOwnerWishlistItems(env, memberId);
+}
+
+/** Shared directory of all participants' wishlists. Never reveals claimed counts for `viewerMemberId`. */
+export async function listWishlistDirectory(
+  env: Env,
+  viewerMemberId: string
+): Promise<WishlistDirectoryEntry[]> {
+  await ensureWishlistTables(env);
+
+  const { results: unmigrated } = await env.DB.prepare(
+    `SELECT m.id
+     FROM members m
+     LEFT JOIN wishlist_item_migrations wim ON wim.member_id = m.id
+     INNER JOIN interests i ON i.member_id = m.id
+     WHERE wim.member_id IS NULL AND TRIM(COALESCE(i.wishlist_text, '')) <> ''`
+  ).all<{ id: string }>();
+
+  for (const row of unmigrated ?? []) {
+    await ensureMemberWishlistMigrated(env, row.id);
+  }
+
+  const { results } = await env.DB.prepare(
+    `SELECT
+       m.id,
+       m.name,
+       (SELECT COUNT(*) FROM wishlist_items wi WHERE wi.member_id = m.id) AS item_count,
+       (SELECT COUNT(*) FROM wishlist_items wi WHERE wi.member_id = m.id AND wi.claimed_by_member_id IS NOT NULL) AS claimed_count,
+       CASE WHEN TRIM(COALESCE(i.notes_text, '')) <> '' THEN 1 ELSE 0 END AS has_notes,
+       COALESCE(
+         (SELECT MAX(wi.updated_at) FROM wishlist_items wi WHERE wi.member_id = m.id),
+         i.updated_at
+       ) AS updated_at
+     FROM members m
+     LEFT JOIN interests i ON i.member_id = m.id
+     ORDER BY LOWER(m.name) ASC, m.created_at ASC`
+  ).all<{
+    id: string;
+    name: string;
+    item_count: number;
+    claimed_count: number;
+    has_notes: number;
+    updated_at: string | null;
+  }>();
+
+  return (results ?? []).map((r) => {
+    const isMe = r.id === viewerMemberId;
+    const itemCount = Number(r.item_count ?? 0);
+    const claimedCount = Number(r.claimed_count ?? 0);
+    return {
+      id: r.id,
+      name: r.name,
+      is_me: isMe,
+      item_count: itemCount,
+      available_count: isMe ? null : Math.max(0, itemCount - claimedCount),
+      has_notes: Boolean(r.has_notes),
+      updated_at: r.updated_at,
+    };
+  });
+}
+
+/**
+ * Load a target member's wishlist for `viewerMemberId`.
+ * SECURITY INVARIANT: When viewing your own wishlist, NO claim status is queried or returned.
+ * When viewing someone else's wishlist, `claimed_by_member_id` is mapped to an anonymous
+ * `'available' | 'claimed_by_me' | 'claimed_by_other'` enum and immediately discarded.
+ */
+export async function getShopperWishlistForMember(
+  env: Env,
+  viewerMemberId: string,
+  targetMemberId: string
+): Promise<{
+  member: { id: string; name: string };
+  is_me: boolean;
+  notes_text: string;
+  updated_at: string | null;
+  owner_items?: WishlistItemOwnerView[];
+  shopper_items?: WishlistItemShopperView[];
+} | null> {
+  const member = await env.DB.prepare(`SELECT id, name FROM members WHERE id = ?`)
+    .bind(targetMemberId)
+    .first<{ id: string; name: string }>();
+  if (!member) return null;
+
+  await ensureMemberWishlistMigrated(env, targetMemberId);
+
+  const interests = await env.DB.prepare(
+    `SELECT notes_text, updated_at FROM interests WHERE member_id = ?`
+  )
+    .bind(targetMemberId)
+    .first<{ notes_text: string; updated_at: string }>();
+
+  const notes_text = interests?.notes_text ?? '';
+  const isMe = viewerMemberId === targetMemberId;
+
+  if (isMe) {
+    const owner_items = await listOwnerWishlistItems(env, targetMemberId);
+    const latestItemUpdate = owner_items.reduce<string | null>(
+      (max, item) => (!max || item.updated_at > max ? item.updated_at : max),
+      null
+    );
+    const updated_at =
+      latestItemUpdate && (!interests?.updated_at || latestItemUpdate > interests.updated_at)
+        ? latestItemUpdate
+        : interests?.updated_at ?? latestItemUpdate;
+    return { member, is_me: true, notes_text, updated_at, owner_items };
+  }
+
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, url, notes, sort_order, claimed_by_member_id, updated_at
+     FROM wishlist_items
+     WHERE member_id = ?
+     ORDER BY sort_order ASC, created_at ASC`
+  )
+    .bind(targetMemberId)
+    .all<{
+      id: string;
+      title: string;
+      url: string;
+      notes: string;
+      sort_order: number;
+      claimed_by_member_id: string | null;
+      updated_at: string;
+    }>();
+
+  const rows = results ?? [];
+  const shopper_items: WishlistItemShopperView[] = rows.map((r) => {
+    let claim_state: WishlistClaimState;
+    if (r.claimed_by_member_id === null) {
+      claim_state = 'available';
+    } else if (r.claimed_by_member_id === viewerMemberId) {
+      claim_state = 'claimed_by_me';
+    } else {
+      claim_state = 'claimed_by_other';
+    }
+    return {
+      id: r.id,
+      title: r.title,
+      url: r.url,
+      notes: r.notes,
+      sort_order: r.sort_order,
+      claim_state,
+    };
+  });
+
+  const latestItemUpdate = rows.reduce<string | null>(
+    (max, item) => (!max || item.updated_at > max ? item.updated_at : max),
+    null
+  );
+  const updated_at =
+    latestItemUpdate && (!interests?.updated_at || latestItemUpdate > interests.updated_at)
+      ? latestItemUpdate
+      : interests?.updated_at ?? latestItemUpdate;
+
+  return { member, is_me: false, notes_text, updated_at, shopper_items };
+}
+
+/** Atomically claim an item on someone else's wishlist. Prevents self-claims and race double-claims. */
+export async function claimWishlistItem(
+  env: Env,
+  viewerMemberId: string,
+  itemId: string
+): Promise<
+  | { ok: true; claim_state: 'claimed_by_me'; member_id: string }
+  | { ok: false; status: number; error: string }
+> {
+  await ensureWishlistTables(env);
+
+  const item = await env.DB.prepare(
+    `SELECT id, member_id, claimed_by_member_id FROM wishlist_items WHERE id = ?`
+  )
+    .bind(itemId)
+    .first<{ id: string; member_id: string; claimed_by_member_id: string | null }>();
+
+  if (!item) {
+    return { ok: false, status: 404, error: 'Wishlist item not found.' };
+  }
+  if (item.member_id === viewerMemberId) {
+    return { ok: false, status: 403, error: "You can't cross off items on your own wishlist." };
+  }
+  if (item.claimed_by_member_id === viewerMemberId) {
+    return { ok: true, claim_state: 'claimed_by_me', member_id: item.member_id };
+  }
+  if (item.claimed_by_member_id !== null) {
+    return { ok: false, status: 409, error: 'Someone already claimed this item.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await env.DB.prepare(
+    `UPDATE wishlist_items
+     SET claimed_by_member_id = ?, claimed_at = ?
+     WHERE id = ? AND member_id <> ? AND claimed_by_member_id IS NULL
+     RETURNING id`
+  )
+    .bind(viewerMemberId, nowIso, itemId, viewerMemberId)
+    .all<{ id: string }>();
+
+  if ((res.results ?? []).length !== 1) {
+    return { ok: false, status: 409, error: 'Someone already claimed this item.' };
+  }
+
+  return { ok: true, claim_state: 'claimed_by_me', member_id: item.member_id };
+}
+
+/** Allow ONLY the original claimer to undo their claim. */
+export async function unclaimWishlistItem(
+  env: Env,
+  viewerMemberId: string,
+  itemId: string
+): Promise<
+  | { ok: true; claim_state: 'available'; member_id: string }
+  | { ok: false; status: number; error: string }
+> {
+  await ensureWishlistTables(env);
+
+  const item = await env.DB.prepare(
+    `SELECT id, member_id, claimed_by_member_id FROM wishlist_items WHERE id = ?`
+  )
+    .bind(itemId)
+    .first<{ id: string; member_id: string; claimed_by_member_id: string | null }>();
+
+  if (!item) {
+    return { ok: false, status: 404, error: 'Wishlist item not found.' };
+  }
+  if (item.member_id === viewerMemberId) {
+    return { ok: false, status: 403, error: "You can't modify claims on your own wishlist." };
+  }
+  if (item.claimed_by_member_id === null) {
+    return { ok: true, claim_state: 'available', member_id: item.member_id };
+  }
+  if (item.claimed_by_member_id !== viewerMemberId) {
+    return { ok: false, status: 403, error: 'Only the person who claimed this item can undo it.' };
+  }
+
+  await env.DB.prepare(
+    `UPDATE wishlist_items
+     SET claimed_by_member_id = NULL, claimed_at = NULL
+     WHERE id = ? AND claimed_by_member_id = ?`
+  )
+    .bind(itemId, viewerMemberId)
+    .run();
+
+  return { ok: true, claim_state: 'available', member_id: item.member_id };
+}
+
+export async function getOwnerWishlistScore(
+  env: Env,
+  memberId: string
+): Promise<WishlistQualityScore | null> {
+  await ensureWishlistTables(env);
+  const row = await env.DB.prepare(
+    `SELECT content_hash, overall_score, tier, summary, specificity_note, budget_note, tips_json, model, scored_at
+     FROM wishlist_scores
+     WHERE member_id = ?`
+  )
+    .bind(memberId)
+    .first<{
+      content_hash: string;
+      overall_score: number;
+      tier: WishlistQualityTier;
+      summary: string;
+      specificity_note: string;
+      budget_note: string;
+      tips_json: string;
+      model: string;
+      scored_at: string;
+    }>();
+
+  if (!row) return null;
+
+  let tips: string[] = [];
+  try {
+    const parsed = JSON.parse(row.tips_json);
+    if (Array.isArray(parsed)) {
+      tips = parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 3);
+    }
+  } catch {
+    tips = [];
+  }
+
+  return {
+    overall_score: Number(row.overall_score),
+    tier: row.tier,
+    summary: row.summary,
+    specificity_note: row.specificity_note,
+    budget_note: row.budget_note,
+    tips,
+    model: row.model,
+    scored_at: row.scored_at,
+    content_hash: row.content_hash,
+  };
+}
+
+export async function saveOwnerWishlistScore(
+  env: Env,
+  memberId: string,
+  score: WishlistQualityScore
+): Promise<void> {
+  await ensureWishlistTables(env);
+  await env.DB.prepare(
+    `INSERT INTO wishlist_scores
+       (member_id, content_hash, overall_score, tier, summary, specificity_note, budget_note, tips_json, model, scored_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(member_id) DO UPDATE SET
+       content_hash = excluded.content_hash,
+       overall_score = excluded.overall_score,
+       tier = excluded.tier,
+       summary = excluded.summary,
+       specificity_note = excluded.specificity_note,
+       budget_note = excluded.budget_note,
+       tips_json = excluded.tips_json,
+       model = excluded.model,
+       scored_at = excluded.scored_at`
+  )
+    .bind(
+      memberId,
+      score.content_hash,
+      Math.max(0, Math.min(100, Math.round(score.overall_score))),
+      score.tier,
+      score.summary.slice(0, 400),
+      score.specificity_note.slice(0, 300),
+      score.budget_note.slice(0, 300),
+      JSON.stringify(score.tips.slice(0, 3)),
+      score.model.slice(0, 64),
+      score.scored_at
+    )
+    .run();
+}
+
+const SCORE_DAILY_MEMBER_LIMIT = 20;
+
+export async function consumeScoreQuota(
+  env: Env,
+  memberId: string,
+  now = new Date()
+): Promise<boolean> {
+  const iso = now.toISOString();
+  const dailyKey = `score:${memberId}:${iso.slice(0, 10)}`;
+  const row = await env.DB.prepare(`SELECT count FROM rate_limits WHERE key = ?`)
+    .bind(dailyKey)
+    .first<{ count: number }>();
+  if (Number(row?.count ?? 0) >= SCORE_DAILY_MEMBER_LIMIT) {
+    return false;
+  }
+  await env.DB.prepare(
+    `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(key) DO UPDATE SET count = rate_limits.count + 1`
+  )
+    .bind(dailyKey, iso)
+    .run();
+  return true;
+}
+
+/**
+ * Admin wishlist inspection view (NO claims, NO matches, NO quality scores).
+ * Used to inspect and migrate legacy wishlists without exposing spoiler or personal feedback data.
+ */
+export async function listAdminWishlists(env: Env): Promise<
+  Array<{
+    id: string;
+    name: string;
+    wishlist_text: string;
+    notes_text: string;
+    migrated: boolean;
+    items: WishlistItemOwnerView[];
+  }>
+> {
+  await ensureWishlistTables(env);
+
+  const [membersRes, itemsRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT
+         m.id,
+         m.name,
+         COALESCE(i.wishlist_text, '') AS wishlist_text,
+         COALESCE(i.notes_text, '') AS notes_text,
+         CASE WHEN wim.member_id IS NOT NULL THEN 1 ELSE 0 END AS migrated
+       FROM members m
+       LEFT JOIN interests i ON i.member_id = m.id
+       LEFT JOIN wishlist_item_migrations wim ON wim.member_id = m.id
+       ORDER BY LOWER(m.name) ASC, m.created_at ASC`
+    ).all<{
+      id: string;
+      name: string;
+      wishlist_text: string;
+      notes_text: string;
+      migrated: number;
+    }>(),
+    env.DB.prepare(
+      `SELECT id, member_id, title, url, notes, sort_order, updated_at
+       FROM wishlist_items
+       ORDER BY sort_order ASC, created_at ASC`
+    ).all<WishlistItemOwnerView & { member_id: string }>(),
+  ]);
+
+  const itemsByMember = new Map<string, WishlistItemOwnerView[]>();
+  for (const row of itemsRes.results ?? []) {
+    const arr = itemsByMember.get(row.member_id) ?? [];
+    arr.push({
+      id: row.id,
+      title: row.title,
+      url: row.url,
+      notes: row.notes,
+      sort_order: row.sort_order,
+      updated_at: row.updated_at,
+    });
+    itemsByMember.set(row.member_id, arr);
+  }
+
+  return (membersRes.results ?? []).map((m) => ({
+    id: m.id,
+    name: m.name,
+    wishlist_text: m.wishlist_text,
+    notes_text: m.notes_text,
+    migrated: Boolean(m.migrated),
+    items: itemsByMember.get(m.id) ?? [],
+  }));
+}
+
+/**
+ * Admin migration helper to replace a member's structured items ONLY if none are claimed yet.
+ * Protects against accidentally wiping a shopper's claimed state.
+ */
+export async function adminReplaceUnclaimedWishlistItems(
+  env: Env,
+  memberId: string,
+  input: {
+    items: Array<{ title: string; url?: string; notes?: string }>;
+    notes_text?: string;
+  }
+): Promise<
+  | { ok: true; items: WishlistItemOwnerView[] }
+  | { ok: false; status: number; error: string }
+> {
+  await ensureWishlistTables(env);
+
+  const member = await env.DB.prepare(`SELECT id FROM members WHERE id = ?`)
+    .bind(memberId)
+    .first<{ id: string }>();
+  if (!member) {
+    return { ok: false, status: 404, error: 'Member not found.' };
+  }
+
+  const claimedRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM wishlist_items WHERE member_id = ? AND claimed_by_member_id IS NOT NULL`
+  )
+    .bind(memberId)
+    .first<{ cnt: number }>();
+  if (Number(claimedRow?.cnt ?? 0) > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Cannot replace wishlist items because at least one item is already claimed.',
+    };
+  }
+
+  const cleanItems = input.items
+    .map((item) => ({
+      title: item.title.trim().slice(0, 240),
+      url: sanitizeHttpUrl(item.url ?? ''),
+      notes: (item.notes ?? '').trim().slice(0, 400),
+    }))
+    .filter((item) => item.title.length > 0)
+    .slice(0, MAX_WISHLIST_ITEMS);
+
+  const nowIso = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare(`DELETE FROM wishlist_items WHERE member_id = ?`).bind(memberId),
+    env.DB.prepare(
+      `INSERT INTO wishlist_item_migrations (member_id, migrated_at) VALUES (?, ?)
+       ON CONFLICT(member_id) DO UPDATE SET migrated_at = excluded.migrated_at`
+    ).bind(memberId, nowIso),
+  ];
+
+  if (input.notes_text !== undefined) {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO interests (member_id, wishlist_text, notes_text, interview_json, updated_at)
+         VALUES (?, '', ?, '[]', ?)
+         ON CONFLICT(member_id) DO UPDATE SET
+           notes_text = excluded.notes_text,
+           updated_at = excluded.updated_at`
+      ).bind(memberId, input.notes_text.slice(0, 4000), nowIso)
+    );
+  }
+
+  cleanItems.forEach((item, idx) => {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO wishlist_items
+           (id, member_id, title, url, notes, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(generateId(), memberId, item.title, item.url, item.notes, idx, nowIso, nowIso)
+    );
+  });
+
+  await env.DB.batch(statements);
+  await syncInterestsWishlistTextFromItems(env, memberId);
+  return { ok: true, items: await listOwnerWishlistItems(env, memberId) };
 }

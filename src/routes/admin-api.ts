@@ -8,12 +8,14 @@ import {
 import {
   ackClaimEvents,
   addExclusion,
+  adminReplaceUnclaimedWishlistItems,
   countAssignments,
   countPinnedAssignments,
   createMember,
   deleteMember,
   executeEncryptedDraw,
   getSettings,
+  listAdminWishlists,
   listClaimEvents,
   listExclusions,
   listMemberSummaries,
@@ -283,6 +285,40 @@ export async function handleAdminApiRoutes(
   if (pathname === '/api/admin/seed-fake' && method === 'POST') {
     const created = await seedFakeSamplePeople(env);
     return jsonResponse({ ok: true, created_count: created.length, members: created }, 201);
+  }
+
+  // ---- Admin wishlist inspection & safe unclaimed migration (NO claims, NO matches, NO scores) ----
+  if (pathname === '/api/admin/wishlists' && method === 'GET') {
+    const members = await listAdminWishlists(env);
+    return jsonResponse({ members });
+  }
+
+  const adminWishlistItemsMatch = /^\/api\/admin\/members\/([^/]+)\/wishlist-items$/.exec(pathname);
+  if (adminWishlistItemsMatch && method === 'PUT') {
+    const memberId = decodeURIComponent(adminWishlistItemsMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as {
+      items?: unknown;
+      notes_text?: unknown;
+    };
+    if (!Array.isArray(body.items)) {
+      return jsonResponse({ error: 'items array is required.' }, 400);
+    }
+    const items = body.items
+      .filter((entry): entry is { title: string; url?: string; notes?: string } =>
+        Boolean(entry) && typeof (entry as { title?: unknown }).title === 'string'
+      )
+      .map((entry) => ({
+        title: entry.title,
+        url: typeof entry.url === 'string' ? entry.url : '',
+        notes: typeof entry.notes === 'string' ? entry.notes : '',
+      }));
+    const notes_text = typeof body.notes_text === 'string' ? body.notes_text : undefined;
+
+    const res = await adminReplaceUnclaimedWishlistItems(env, memberId, { items, notes_text });
+    if (!res.ok) {
+      return jsonResponse({ error: res.error }, res.status);
+    }
+    return jsonResponse({ ok: true, items: res.items });
   }
 
   return jsonResponse({ error: 'Not found' }, 404);
