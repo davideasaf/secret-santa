@@ -4,6 +4,73 @@
 
 A mobile-first, privacy-first Secret Santa web app designed for **families, friend groups, and teams**. It runs as a single-bundle **Cloudflare Worker** backed by one **Cloudflare D1** SQLite database — no passwords for participants, no accounts to create, and no way for the organizer or database to accidentally spoil anyone's match.
 
+## What It Looks & Feels Like
+
+Designed like **heirloom holiday stationery** — warm paper tones, tactile wax-sealed gift tags, crisp Fraunces serif headings, and mobile-first tap targets built for every generation in the group.
+
+### 1. Join & Build Your Wishlist
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/01-invite.png" alt="Zero-password magic link invite screen" width="260" /><br />
+      <strong>Private magic-link invite</strong><br />
+      <sub>Tap your personal link — no accounts or passwords, and preview-safe for iMessage &amp; WhatsApp.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/02-onboarding.png" alt="Bilingual guided 5-question wishlist onboarding" width="260" /><br />
+      <strong>Bilingual guided onboarding</strong><br />
+      <sub>5 quick questions in English or Spanish (voice or typed) with Back &amp; Skip controls at every step.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/05-wishlist-checkup.png" alt="Owner-only Wishlist Checkup score and Really want pinned items" width="260" /><br />
+      <strong>Private Checkup &amp; ★ Really want</strong><br />
+      <sub>Owner-only AI quality score scaled to the budget, plus one-tap starring that floats top picks to the top.</sub>
+    </td>
+  </tr>
+</table>
+
+### 2. Tap-to-Reveal Kraft Gift Tag
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/03-sealed-tag.png" alt="Home page showing the wax-sealed kraft gift tag" width="310" /><br />
+      <strong>Sealed by default</strong><br />
+      <sub>Initial HTML never contains your recipient's name — safe to open around family or coworkers.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/04-revealed-tag.png" alt="Flipped-open gift tag revealing recipient and their live wishlist" width="310" /><br />
+      <strong>Flip open on tap</strong><br />
+      <sub>Decrypts your match on demand, shows <strong>★ Really want</strong> picks first, and hides again with one tap or <code>Esc</code>.</sub>
+    </td>
+  </tr>
+</table>
+
+### 3. Everyone's Wishlists & Spoiler-Free Claiming
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/06b-directory.png" alt="Shared directory of everyone's wishlists" width="310" /><br />
+      <strong>Everyone's wishlists</strong><br />
+      <sub>Browse the whole group's ideas in one place. Your own row never reveals claimed counts.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/06-shared-claiming.png" alt="Anonymous spoiler-free gift claiming on a shared wishlist" width="310" /><br />
+      <strong>Anonymous cross-off</strong><br />
+      <sub>Tap <strong>I got this</strong> to claim a gift (with <strong>Undo</strong>). Other shoppers only see <em>Already claimed</em>; the recipient never sees claims.</sub>
+    </td>
+  </tr>
+</table>
+
+### 4. Blind-Admin Organizer Dashboard
+
+<p align="center">
+  <img src="assets/screenshots/07-admin.png" alt="Blind-admin organizer dashboard showing season settings and participant status without pairings" width="820" /><br />
+  <sub>Configure the season budget &amp; date, mint magic links, set exclusions, and run the encrypted draw — pairings are never visible, not even to the organizer.</sub>
+</p>
+
 ## Highlights
 
 - **Blind-admin encrypted draw** — Every assignment is encrypted server-side with **AES-GCM-256** using a per-giver key derived via `HKDF-SHA256(MATCH_SECRET, "giver:" + giver_id)`, a random 96-bit IV, and `giver_id` as AAD. D1 stores zero plaintext pairings, and no admin UI or API route can read or decrypt who drew whom.
@@ -163,7 +230,8 @@ curl -s -X POST "$BASE/api/admin/draw" \
 
 ```text
 ├── assets/
-│   └── hero.png               # README banner artwork
+│   ├── hero.png               # README banner artwork
+│   └── screenshots/           # Core-journey screenshots shown in README
 ├── migrations/
 │   ├── 0001_init.sql          # Core schema (members, links, sessions, encrypted assignments)
 │   ├── 0002_review_fixes.sql  # Concurrency & pending-relink guards
